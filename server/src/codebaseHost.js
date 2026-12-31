@@ -4,6 +4,7 @@ import {isAbsolute} from 'node:path';
 import {createHash} from 'node:crypto';
 import {createServer} from 'node:http';
 import {createCodebaseService} from './codebaseService.js';
+import {createCodebaseCoordinator,createSerializedCodebaseService} from './codebaseCoordinator.js';
 
 const MAX_JSON=16*1024*1024, MAX_ERR=64*1024, MAX_BODY=64*1024;
 const ID=/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -117,11 +118,15 @@ export function createPrivateCodebaseHost({enabled=false,service,authenticate}){
  return {dispatch,server};
 }
 
-export async function createConfiguredCodebaseHost({enabled=false,python,codeRoot,registry,pool,chroma,authenticate,authorizePrincipal,embedChunk,embedQuery}){
+export async function createConfiguredCodebaseHost({enabled=false,python,codeRoot,registry,pool,chroma,authenticate,authorizePrincipal,embedChunk,embedQuery,coordinatorConfig=null}){
  if(enabled!==true)return createPrivateCodebaseHost({enabled:false,service:{},authenticate});
  if(typeof authorizePrincipal!=='function')throw fail('INVALID');
  const gitBridge=await createGitBridge({python,codeRoot,registry});
  const service=createCodebaseService({pool,chroma,gitBridge,embedChunk,embedQuery,
   resolveGrant:async(principal,scope,operation)=>await authorizePrincipal(principal,scope,operation)===true?gitBridge.resolveGrant(principal,scope,operation):null});
- return createPrivateCodebaseHost({enabled:true,service,authenticate});
+ if(coordinatorConfig===null)return createPrivateCodebaseHost({enabled:true,service,authenticate});
+ const serial=createSerializedCodebaseService(service);
+ const coordinator=createCodebaseCoordinator({...coordinatorConfig,service:serial,gitBridge,authorizePrincipal});
+ const host=createPrivateCodebaseHost({enabled:true,service:{...serial,status:coordinator.status},authenticate});
+ return {...host,coordinator};
 }
