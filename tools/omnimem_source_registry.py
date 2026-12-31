@@ -152,7 +152,7 @@ class SourceRegistry:
             namespaces.add(namespace)
         return cls(revision, MappingProxyType(records))
 
-    def resolve(self, profile_id, project_id, source_id, operation):
+    def _grant(self, profile_id, project_id, source_id, operation):
         # Deny unknown and unauthorized identities before filesystem access.
         if (operation not in ("read", "sync") or not all(
                 _identity(value) for value in (profile_id, project_id, source_id))):
@@ -161,6 +161,14 @@ class SourceRegistry:
         if record is None or profile_id not in (
                 record.read_profiles if operation == "read" else record.sync_profiles):
             raise PermissionError("Source access denied")
+        return record
+
+    def resolve_binding(self, profile_id, project_id, source_id, operation):
+        """Grant-only read of exact binding, even when the approved repo is offline."""
+        return self._grant(profile_id, project_id, source_id, operation).binding
+
+    def resolve(self, profile_id, project_id, source_id, operation):
+        record = self._grant(profile_id, project_id, source_id, operation)
         source = record.source
         for directory in (source.repo, source.trusted_root):
             # Reject symlinks or aliases anywhere in the approved path.
@@ -296,7 +304,10 @@ def main(argv=None):
         common = {"op", "profile_id", "project_id", "source_id"}
         principal = tuple(request.get(key) for key in ("profile_id", "project_id", "source_id"))
         bridge = GitSourceBridge(registry)
-        if request.get("op") == "prepare":
+        if request.get("op") == "resolve":
+            _exact(request, common | {"operation"})
+            result = registry.resolve_binding(*principal, request["operation"])
+        elif request.get("op") == "prepare":
             _exact(request, common | {"prior_manifest"})
             result = bridge.prepare(*principal, request["prior_manifest"])
         elif request.get("op") == "read_blob":
