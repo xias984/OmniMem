@@ -89,3 +89,37 @@ def test_non_ancestor_and_submodule(repositories):
     assert [entry["path"] for entry in current["files"]] == ["src/fresh.py"]
     with pytest.raises((ValueError, RuntimeError), match="full rebuild"):
         compute_delta(spec, initial, current)
+
+
+def test_rejects_non_nul_binary_and_non_text_controls(repositories):
+    root, (repo, _), git = repositories
+    (repo / "src" / "binary-no-nul.py").write_bytes(b"\xff\xfe\x01\x02")
+    (repo / "src" / "control.py").write_bytes(b"data\x01\x7f")
+    (repo / "src" / "unicode.py").write_text("# café\n\tvalore = 42\r\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "binary and text fixtures")
+    before = git(repo, "status", "--porcelain")
+    manifest = build_manifest(source(root, repo))
+    paths = {entry["path"] for entry in manifest["files"]}
+    assert "src/binary-no-nul.py" not in paths
+    assert "src/control.py" not in paths
+    assert "src/unicode.py" in paths
+    assert all(set(entry) == {"path", "blob_sha", "size"} for entry in manifest["files"])
+    assert git(repo, "status", "--porcelain") == before
+
+
+def test_rejects_credential_like_names_regardless_of_extension(repositories):
+    root, (repo, _), git = repositories
+    names = ("CrEdEnTiAlS.py", "credential.json", "auth.json", ".npmrc", ".pypirc", ".netrc", ".git-credentials")
+    for name in names:
+        (repo / "src" / name).write_text("synthetic fixture only\n", encoding="utf-8")
+    (repo / "src" / "ordinary.json").write_text('{"value": 42}', encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "credential path fixtures")
+    spec = replace(source(root, repo), extensions=(".py", ".json", ".npmrc", ".pypirc", ".netrc", ".git-credentials"))
+    before = git(repo, "status", "--porcelain")
+    paths = {entry["path"] for entry in build_manifest(spec)["files"]}
+    assert not ({f"src/{name}" for name in names} & paths)
+    assert "src/ordinary.json" in paths
+    assert "src/same.py" in paths
+    assert git(repo, "status", "--porcelain") == before

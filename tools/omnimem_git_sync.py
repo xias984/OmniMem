@@ -143,12 +143,27 @@ def _sha(value):
 
 
 def _denied(path):
-    parts = path.lower().split("/")
+    parts = path.casefold().split("/")
     name = parts[-1]
     return (any(p in _DENIED_COMPONENTS or p.startswith(".env.") for p in parts)
-            or name in {"id_rsa", "id_ed25519", "credentials.json", "credentials.yml", "credentials.yaml"}
+            or name in {"id_rsa", "id_ed25519", ".npmrc", ".pypirc", ".netrc",
+                        ".git-credentials", "auth.json", "auth.yml", "auth.yaml", "auth.toml"}
             or any(name.endswith(suffix) for suffix in _DENIED_SUFFIXES)
-            or any(word in name for word in ("secret", "password", "token")))
+            or any(word in name for word in ("secret", "password", "token", "credential")))
+
+
+def _is_text_blob(data):
+    """Admit strict UTF-8 text with ordinary line whitespace only.
+
+    This is an encoding/path policy, not a detector of every embedded secret.
+    """
+    if any((value < 32 and value not in (9, 10, 13)) or value == 127 for value in data):
+        return False
+    try:
+        data.decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        return False
+    return True
 
 
 def build_manifest(source):
@@ -194,8 +209,8 @@ def build_manifest(source):
         data = _git(repo, ["cat-file", "blob", oid], size)
         if len(data) != size:
             raise ValueError("blob size mismatch")
-        if b"\0" in data:
-            # Binary blobs still consume the file-count budget.
+        if not _is_text_blob(data):
+            # Rejected non-text blobs still consume the file-count budget.
             files.append(None)
             continue
         files.append({"path": path, "blob_sha": oid, "size": size})
