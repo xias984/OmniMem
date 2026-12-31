@@ -17,7 +17,7 @@ const file = (path,text) => {const bytes=Buffer.from(text);return {path,blob_sha
 const emptyDelta = {added:[],changed:[],deleted:[]};
 function fixture() {
   let state={scopes:new Map(),stages:new Map()}, chain=Promise.resolve(), seq=0, allowed=true, calls=0, queries=0;
-  let loseAck=false, losePromotionAck=false, failUpload=false, failCreate=false, corruptGet=false, onQuery=null;
+  let loseAck=false, losePromotionAck=false, failUpload=false, failCreate=false, corruptGet=false, wireShort=false, corruptVector=false, onQuery=null;
   const blobs=new Map(), collections=new Map([['omnimem',new Map([['legacy',{text:'legacy'}]])]]);
   const response = rows=>({rows:clone(rows),rowCount:rows.length});
   const pool={async connect(){
@@ -52,6 +52,8 @@ function fixture() {
     },async count(){return m.size},async get({ids,where,limit=128,offset=0}) {
       let rows=[...m.values()].filter(r=>(!ids||ids.includes(r.id))&&(!where||r.metadata.path===where.path)).slice(offset,offset+limit);
       rows=clone(rows);if(corruptGet&&rows.length)rows[0].metadata.commit='f'.repeat(40);
+      if(wireShort)for(const r of rows)r.vector=r.vector.map(n=>Number(n.toPrecision(8)));
+      if(corruptVector&&rows.length)rows[0].vector[0]+=0.01;
       return {ids:rows.map(r=>r.id),documents:rows.map(r=>r.text),metadatas:rows.map(r=>r.metadata),embeddings:rows.map(r=>r.vector)};
     },async query({queryEmbeddings,nResults}){
       assert.equal(queryEmbeddings.length,1);const rows=[...m.values()].slice(0,nResults);
@@ -71,7 +73,7 @@ function fixture() {
   const active=(b=binding)=>state.scopes.get(scopeKey([b.project_id,b.source_id,b.namespace]));
   const stages=()=>[...state.stages.values()];
   return {store,req,active,stages,collections,calls:()=>calls,queries:()=>queries,
-    revoke:()=>allowed=false,allow:()=>allowed=true,failUpload:v=>failUpload=v,failCreate:v=>failCreate=v,corruptGet:v=>corruptGet=v,
+    revoke:()=>allowed=false,allow:()=>allowed=true,failUpload:v=>failUpload=v,failCreate:v=>failCreate=v,corruptGet:v=>corruptGet=v,wireShort:v=>wireShort=v,corruptVector:v=>corruptVector=v,
     loseAck:()=>loseAck=true,losePromotionAck:()=>losePromotionAck=true,onQuery:f=>onQuery=f};
 }
 const sync=(f,r)=>syncCodebase(r,f.store().createPorts());
@@ -179,4 +181,14 @@ test('owned abandoned stage is discarded exactly once, never legacy or active',a
   assert.equal(await p.stageStatus(binding,s),'owned_inactive');await p.discardStage(binding,s);
   assert.equal(await p.stageStatus(binding,s),'unknown');assert.equal(f.collections.size,2);
   assert.equal((await query(f)).rows[0].text,'a');
+});
+
+test('Chroma JSON shortest decimals round-trip to the original float32 receipt',async()=>{
+  const f=fixture();f.wireShort(true);
+  await sync(f,f.req({'a.js':'alpha'}));const a=await f.store().createPorts().readActive(binding);
+  const rows=await f.store().createPorts().readUnchanged(binding,{generation:a.generation,path:'a.js',blob_sha:a.manifest.files[0].blob_sha});
+  assert.deepEqual(rows[0].vector,[Math.fround(0.1),Math.fround(1/3)]);
+  await sync(f,f.req({'a.js':'alpha','b.js':'beta'},{added:['b.js'],changed:[],deleted:[]}));
+  assert.equal(f.calls(),2);assert.equal((await query(f)).rows.length,2);
+  f.corruptVector(true);await assert.rejects(query(f));
 });

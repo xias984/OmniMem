@@ -96,7 +96,11 @@ function stageValid(b,s,id){
 function decodeGet(data){
   const cols=['ids','documents','embeddings','metadatas'];
   requireValue(data&&cols.every(k=>Array.isArray(data[k]))&&cols.every(k=>data[k].length===data.ids.length)&&data.ids.length<=BATCH,'Invalid Chroma readback');
-  return data.ids.map((id,i)=>({id,text:data.documents[i],vector:data.embeddings[i],metadata:data.metadatas[i]}));
+  // Chroma stores float32, but its JSON wire representation can print shorter
+  // decimals (e.g. 0.1 instead of the exact double expansion of float32).
+  // Decode at the boundary, before any row/receipt validation. B1 embeds are
+  // normalized before upload, so a changed float32 value still changes the hash.
+  return data.ids.map((id,i)=>({id,text:data.documents[i],vector:vector(data.embeddings[i]),metadata:data.metadatas[i]}));
 }
 const include=['documents','embeddings','metadatas'];
 async function readRows(col,b,m){
