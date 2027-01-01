@@ -54,3 +54,38 @@ durable content before deleting only its owned run resources. Actual durable
 artifact retention (allowlisted evidence) and actual host ledger/scheduler
 connection remain release gates. Synthetic qualification uses an explicitly
 retained test artifact only; no real embedding, no operational data.
+
+## Local Nomic CPU embedding port
+
+For the archive-required host, use `tools.omnimem_nomic_embedding.NomicCPUEmbedding`
+with an explicitly provisioned *dedicated* loopback Ollama instance. The adapter
+does not start or download a model, access cloud inference, silently truncate,
+or substitute another embedding. It checks version, exact model manifest
+digest, one-model isolation and zero VRAM before/after each request, with
+`num_gpu=0`; document/query prefixes and runtime parameters are part of the
+index fingerprint. Chroma stores the actual validated float32 vector and the
+PostgreSQL receipt binds that vector to the exact archive SHA.
+
+```python
+embedding = NomicCPUEmbedding(
+    "http://127.0.0.1:11435",
+    digest=approved_manifest_sha,
+    version=approved_ollama_version,
+    dimensions=768,
+    num_thread=2,
+)
+archive_config = {**approved_private_port_config,
+                  "embed": embedding, "fingerprint": embedding.fingerprint}
+query_vector = embedding.query("find the archived run")
+```
+
+A different model/version/CPU configuration yields a different index
+fingerprint; it must not overwrite previously attested vectors. Input longer
+than the bounded adapter contract, or the model's actual untruncated context
+limit, returns HOLD, not a truncated archive. Long histories will require a
+deliberate chunking/projection policy. The existing codebase ingestion path and
+vector DB are not automatically migrated by this adapter.
+
+The MSI CPU qualification and separate real PG/Chroma persistence test use
+synthetic history, never user documents. Installer provisioning of Ollama on
+ARM64, actual project grants/storage, and release activation remain separate.
