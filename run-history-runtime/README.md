@@ -131,3 +131,25 @@ No service/timer is installed by this API. Deployment requires the additive
 payload and queue migrations, exact trusted configuration and a provisioned
 scheduler invocation. The eventual Docs Writer r3 consumes the native
 verified final receipt and its timestamp, not the queue's retry timestamp.
+
+## Test surfaces and pinned integration
+
+The ordinary Python suite is standalone: from the OmniMem repository root,
+run `python3 -m pytest` in a Python 3.12+ environment with pytest installed.
+It collects `tests/` only and does not import the private NovaCore runtime.
+
+The three native archive/cleanup integration modules live in `cross_repo/`,
+outside default collection. They require the compatible NovaCore and
+RunControl source trees and their qualified Python dependency environment.
+Do not install or substitute unpinned versions. On the authorized Linux host,
+resolve exact checkout revisions from the private integrated release manifest,
+verify their HEADs match those pins and the worktrees are clean, then run:
+
+```sh
+# CORE_SRC and RUNCONTROL_SRC are absolute paths to the respective src/ folders.
+PYTHONPATH="$CORE_SRC:$RUNCONTROL_SRC${PYTHONPATH:+:$PYTHONPATH}" python3 -m pytest cross_repo
+```
+
+This suite must be invoked explicitly by an integrated release qualification;
+missing private dependencies are errors, never silently skipped. The shared
+synthetic history fixtures remain in the standalone suite.

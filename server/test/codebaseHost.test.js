@@ -2,10 +2,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp, writeFile, rm, mkdir, rename} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
+import {isAbsolute, join, resolve} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {createPrivateCodebaseHost, createGitBridge} from '../src/codebaseHost.js';
-const python = process.env.OM_FIXTURE_PYTHON || '/home/xias/nova-core-py/cpython-3.12.16-linux-x86_64-gnu/bin/python3.12';
+// The real bridge is a Linux-only sidecar. Discover a supported interpreter
+// from this test environment rather than the original qualification host.
+const linuxOnly = {skip: process.platform !== 'linux' ? 'Linux-only Git bridge' : false};
+function fixturePython(){
+ const explicit=process.env.OM_FIXTURE_PYTHON;
+ if(explicit)assert.ok(isAbsolute(explicit),'OM_FIXTURE_PYTHON must be absolute');
+ const script='import sys; assert sys.version_info >= (3, 12), "Python 3.12+ required"; print(sys.executable)';
+ const python=execFileSync(explicit || 'python3',['-c',script],{encoding:'utf8'}).trim();
+ assert.ok(isAbsolute(python),'Python executable must be absolute');
+ return python;
+}
 const root = resolve(import.meta.dirname,'../..');
 const binding = {project_id:'p1',source_id:'s1',namespace:'n1',policy_version:'v1',chunk_version:'v1',embedding_version:'v1'};
 const scope = {project_id:'p1',source_id:'s1'};
@@ -18,11 +28,11 @@ async function fixture(fn) {
  await mkdir(join(repo,'src'));await writeFile(join(repo,'src','a.py'),'alpha\n');g('add','.');g('commit','-qm','first');
  const registry=join(dir,'registry.json'), doc={schema:'omnimem.source-registry.v1',revision:1,sources:[{binding,repo,trusted_root:dir,ref:'refs/heads/main',prefixes:['src'],extensions:['.py'],max_files:10,max_bytes:10000,read_profiles:['reader','owner'],sync_profiles:['owner']}]};
  await writeFile(registry,JSON.stringify(doc));
- const bridge=await createGitBridge({python,codeRoot:root,registry});
+ const bridge=await createGitBridge({python:fixturePython(),codeRoot:root,registry});
  await fn({bridge,dir,repo,doc,registry,g});
  }finally{await rm(dir,{recursive:true,force:true})}
 }
-test('real private CLI binding, manifest and exact pinned bytes',async()=>fixture(async({bridge,repo})=>{
+test('real private CLI binding, manifest and exact pinned bytes',linuxOnly,async()=>fixture(async({bridge,repo})=>{
  assert.deepEqual(await bridge.resolveGrant('reader',scope,'read'),binding);
  assert.equal(await bridge.resolveGrant('reader',scope,'sync'),null);
  const p=await bridge.prepare('owner',scope,null);const f=p.manifest.files[0];
@@ -33,7 +43,8 @@ test('real private CLI binding, manifest and exact pinned bytes',async()=>fixtur
  assert.deepEqual(await bridge.resolveGrant('reader',scope,'read'),binding);
  await assert.rejects(bridge.prepare('owner',scope,null),{code:'HOLD'});
 }));
-test('live registry revocation and changed configuration refuse access',async()=>fixture(async({bridge,doc,registry})=>{
+test('live registry revocation and changed configuration refuse access',linuxOnly,async()=>fixture(async({bridge,doc,registry})=>{
+ assert.deepEqual(await bridge.resolveGrant('reader',scope,'read'),binding);
  doc.sources[0].read_profiles=[];await writeFile(registry,JSON.stringify(doc));
  assert.equal(await bridge.resolveGrant('reader',scope,'read'),null);
  doc.sources[0].read_profiles=['reader'];doc.sources[0].binding.policy_version='v2';

@@ -57,3 +57,13 @@ is visible to authorized readers; existing scheduler must be invoked by the
 host. A separate operational release gate must wire the host timer and
 NovaCore's archive-pending continuation. This candidate neither installs the
 timer nor changes a production service.
+
+## Portable test interpreter
+
+From `server/`, `npm test` runs the real Git bridge tests on Linux using
+Python 3.12+ from PATH (and Git at /usr/bin/git). To select another supported
+interpreter, set `OM_FIXTURE_PYTHON` to its absolute executable path.
+Missing or invalid Python on Linux fails the bridge tests rather than faking
+a pass. Only the two Linux-specific bridge tests are explicitly skipped on
+other operating systems; the private route test still runs. No model or
+external services are required for these fixtures.
