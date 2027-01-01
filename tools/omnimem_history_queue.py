@@ -63,7 +63,7 @@ class IndexQueue:
         if row[1]!=self.scope_key:raise h.HistoryDenied("queue scope mismatch")
         if row[4]!=self.fingerprint:raise h.HistoryHold("queue embedding mismatch")
         return Job(row[0],self.scope,row[2],row[3],row[4])
-    def enqueue(self,snapshot):
+    def enqueue(self,snapshot,*,before_pending=None):
         job=job_for(snapshot,self.fingerprint,self.scope)
         _load(job,self.lookup,self.authorize)
         with self.connect() as c:
@@ -73,17 +73,26 @@ class IndexQueue:
                 count=c.execute("SELECT count(*) FROM om_history_index_job WHERE scope=%s AND status<>'done'",(self.scope_key,)).fetchone()[0]
                 if count>=self.capacity:raise h.HistoryHold("index queue full")
                 h._allow(self.authorize,self.scope,"index")
+                if before_pending is not None:before_pending(job.index_id)
                 c.execute("INSERT INTO om_history_index_job(index_id,scope,run_id,archive_sha256,fingerprint) VALUES(%s,%s,%s,%s,%s)",
                           (job.index_id,self.scope_key,job.run_id,job.archive_sha256,job.fingerprint))
-            elif self._job(prior)!=job:raise h.HistoryHold("queue identity conflict")
+            else:
+                if self._job(prior)!=job:raise h.HistoryHold("queue identity conflict")
+                if prior[5]!="done" and before_pending is not None:
+                    h._allow(self.authorize,self.scope,"index");before_pending(job.index_id)
         return self.status(job.index_id)
-    def status(self,ident):
+    def status_or_missing(self,ident):
         h._allow(self.authorize,self.scope,"index")
+        if not isinstance(ident,str) or not h._SHA256.fullmatch(ident):raise h.HistoryDenied("invalid index id")
         with self.connect() as c:row=self._row(c,ident)
-        if row is None:raise h.HistoryDenied("queue record unavailable")
-        self._job(row)
+        if row is not None:self._job(row)
         h._allow(self.authorize,self.scope,"index")
+        if row is None:return None
         return {"index_id":ident,"status":row[5],"attempts":row[6]}
+    def status(self,ident):
+        value=self.status_or_missing(ident)
+        if value is None:raise h.HistoryDenied("queue record unavailable")
+        return value
     def _state(self,c,job,status):
         cur=c.execute("UPDATE om_history_index_job SET status=%s WHERE index_id=%s AND scope=%s AND status='running'",
                       (status,job.index_id,self.scope_key))

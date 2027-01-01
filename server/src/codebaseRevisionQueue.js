@@ -85,11 +85,26 @@ export function createCodebaseRevisionQueue({pool,capacity=32,maxAttempts=3,retr
    c.release(error);
   }
  }
+ async function withExclusive(fn){
+  if(typeof fn!=='function')throw fault();
+  const c=await pool.connect();let locked=false,error;
+  try{
+   locked=(await c.query('SELECT pg_try_advisory_lock($1::bigint) AS locked',[WORKER])).rows[0].locked;
+   if(!locked)throw fault();
+   return await fn();
+  }catch(e){error=e;throw e}
+  finally{
+   if(locked)try{
+    if(!(await c.query('SELECT pg_advisory_unlock($1::bigint) AS unlocked',[WORKER])).rows[0].unlocked)error??=fault();
+   }catch(e){error??=e}
+   c.release(error);
+  }
+ }
  async function status(source){
   return transaction(async c=>{
    const result=await c.query(rowSql+" WHERE scope_key=$1 ORDER BY seq DESC LIMIT 20",[scopeKey(source)]);
    return result.rows.map(row=>({id:decode(source,row).id,commit:row.commit_sha,status:row.status,attempts:row.attempts}));
   });
  }
- return {enqueue,drain,status};
+ return {enqueue,drain,status,withExclusive};
 }

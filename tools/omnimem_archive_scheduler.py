@@ -32,7 +32,10 @@ class ArchiveScheduler:
         report=self.drain();state=campaign.status()
         if state["state"]!="archive_pending":return {"queues":report,"campaign":state}
         pending=state["archive"];queue=self.queues[pending["phase"]]
-        job=queue.status(pending["index_id"])
-        if job["status"]!="done":return {"queues":report,"campaign":state,"archive":job}
+        # A committed native marker can precede a failed queue transaction.
+        # Only a positively absent scoped row permits recreating it in the
+        # exact recovery-only lane; denial/DB uncertainty never does.
+        job=queue.status_or_missing(pending["index_id"])
+        if job is not None and job["status"]!="done":return {"queues":report,"campaign":state,"archive":job}
         result=campaign.resume_archive(host)
         return {"queues":report,"campaign":result}

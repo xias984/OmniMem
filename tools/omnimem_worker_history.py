@@ -136,7 +136,8 @@ class WorkerArchive:
         snap=self.prepare(core,rid,raw_path)
         if self.queue is not None:
             from tools.omnimem_archive_scheduler import require_done
-            require_done(self.queue.enqueue(snap),"worker")
+            from nova_core.runtime.archive_pending import record_pending
+            require_done(self.queue.enqueue(snap,before_pending=lambda ident:record_pending("worker",ident)),"worker")
         else:
             s.ensure_index(s.index_record(snap,self.fingerprint),self.index,self.receipts,self.embed,
                            lambda:h._allow(self.authorize,self.scope,"index"))

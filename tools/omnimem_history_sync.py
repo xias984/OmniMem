@@ -298,7 +298,7 @@ class HistoryCoordinator:
             scope,run=binding;h._run_id(run)
             return self._process(self.sources[scope],run)
         finally:self.lock.release()
-    def enqueue_event(self,event_id,queue):
+    def enqueue_event(self,event_id,queue,*,before_pending=None):
         """Project the exact native revision into PostgreSQL and return its job.
         This is not a cleanup attestation and performs no embedding.
         """
@@ -308,7 +308,7 @@ class HistoryCoordinator:
         if queue.scope!=scope or queue.fingerprint!=self.fingerprint:raise h.HistoryDenied("queue binding mismatch")
         h._allow(self.authorize,scope,"index")
         snapshot=self.archive.sync(self.sources[scope].binding,run,self.authorize)
-        return queue.enqueue(snapshot)
+        return queue.enqueue(snapshot,before_pending=before_pending)
     def attest(self,scope,run):
         """Read-only w.r.t. source. Freshly verify the archived snapshot and index after source deletion."""
         h._allow(self.authorize,scope,"index")

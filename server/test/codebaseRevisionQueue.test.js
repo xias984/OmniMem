@@ -9,3 +9,17 @@ test('revision identity pins source, principal, approved ref, binding and commit
  for(const [s,b,c] of [[source,binding,'b'.repeat(40)],[{...source,principal:'other'},binding,'a'.repeat(40)],[{...source,ref_id:'new-ref'},binding,'a'.repeat(40)],[source,{...binding,embedding_version:'v2'},'a'.repeat(40)]])assert.notEqual(a.id,q.revisionJob(s,b,c).id);
  assert.throws(()=>q.revisionJob(source,{...binding,project_id:'p2'},'a'.repeat(40)));
 });
+test('manual codebase embedding uses same global history lock and never waits',async()=>{
+ let held=true,calls=0,unlocks=0,releases=0;
+ const pool={async connect(){return {async query(sql,args){
+   assert.deepEqual(args,['781204531042178390']);
+   if(sql.includes('pg_try_advisory_lock')){if(held)return {rows:[{locked:false}]};held=true;return {rows:[{locked:true}]}}
+   if(sql.includes('pg_advisory_unlock')){unlocks++;held=false;return {rows:[{unlocked:true}]}}
+   throw Error('unexpected SQL')
+ },release(){releases++}}}};
+ const queue=q.createCodebaseRevisionQueue({pool});
+ await assert.rejects(queue.withExclusive(async()=>{calls++}),{code:'HOLD'});
+ assert.equal(calls,0);held=false;
+ assert.equal(await queue.withExclusive(async()=>{calls++;return 'ok'}),'ok');
+ assert.equal(calls,1);assert.equal(unlocks,1);assert.equal(releases,2);
+});

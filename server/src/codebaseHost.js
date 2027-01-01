@@ -129,7 +129,10 @@ export async function createConfiguredCodebaseHost({enabled=false,python,codeRoo
  const serial=createSerializedCodebaseService(service);
  const {durableJobs,...schedule}=coordinatorConfig;
  const jobs=durableJobs?createCodebaseRevisionQueue({...durableJobs,pool}):null;
- const coordinator=createCodebaseCoordinator({...schedule,jobs,service:serial,gitBridge,authorizePrincipal});
- const host=createPrivateCodebaseHost({enabled:true,service:{...serial,status:coordinator.status},authenticate});
+ const guarded=jobs?{...serial,sync:(...args)=>jobs.withExclusive(()=>serial.sync(...args)),
+    query:(...args)=>jobs.withExclusive(()=>serial.query(...args))}:serial;
+ // syncExpected is already called within drain's same DB advisory lock.
+ const coordinator=createCodebaseCoordinator({...schedule,jobs,service:guarded,gitBridge,authorizePrincipal});
+ const host=createPrivateCodebaseHost({enabled:true,service:{...guarded,status:coordinator.status},authenticate});
  return {...host,coordinator};
 }

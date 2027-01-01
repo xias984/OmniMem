@@ -109,7 +109,7 @@ def test_scheduler_only_continues_bound_done_job(monkeypatch):
     class Queue:
         value="pending"
         def drain_once(self):return {"status":"idle"}
-        def status(self,ident):
+        def status_or_missing(self,ident):
             assert ident=="a"*64
             return {"index_id":ident,"status":self.value,"attempts":1}
     q=Queue()
@@ -120,3 +120,19 @@ def test_scheduler_only_continues_bound_done_job(monkeypatch):
     assert scheduler.tick(campaign,host)["campaign"]=={"state":"ready"} and calls==[host]
     host.store=object()
     with pytest.raises(h.HistoryDenied):scheduler.tick(campaign,host)
+
+def test_scheduler_missing_job_is_recreated_only_in_resume_lane(monkeypatch):
+    from tools.omnimem_archive_scheduler import ArchiveScheduler
+    from nova_core.private_pilot.atomic_campaign import AtomicCampaign
+    from nova_core.private_pilot.atomic_campaign_linux import LinuxAtomicCampaignHost
+    campaign=object.__new__(AtomicCampaign);host=object.__new__(LinuxAtomicCampaignHost)
+    scheduler=object.__new__(ArchiveScheduler);host.archive_scheduler=scheduler
+    campaign.store=host.store=object();calls=[]
+    state={"state":"archive_pending","archive":{"phase":"pre","index_id":"a"*64}}
+    monkeypatch.setattr(campaign,"status",lambda:state)
+    monkeypatch.setattr(campaign,"resume_archive",lambda execute:calls.append(execute) or state)
+    class Queue:
+        def drain_once(self):return {"status":"idle"}
+        def status_or_missing(self,ident):return None
+    q=Queue();scheduler.queues={"worker":q,"pre":q,"final":q}
+    assert scheduler.tick(campaign,host)["campaign"]==state and calls==[host]

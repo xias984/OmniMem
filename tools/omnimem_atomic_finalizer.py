@@ -31,7 +31,8 @@ class AtomicFinalizer:
         c=self.coordinator
         if self.queue is None:return c.notify(run)
         from tools.omnimem_archive_scheduler import require_done
-        require_done(c.enqueue_event(run,self.queue),phase)
+        from nova_core.runtime.archive_pending import record_pending
+        require_done(c.enqueue_event(run,self.queue,before_pending=lambda ident:record_pending(phase,ident)),phase)
         return c.attest(self.source.binding.scope,run)
     def __call__(self,store,run,pub,resource,port,nonce):
         b=self.source.binding;scope=b.scope; c=self.coordinator
