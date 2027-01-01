@@ -18,7 +18,7 @@ _COMMIT = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})\Z")
 _KINDS = frozenset(("confirmed","resume","conflict","cancelled","pilot_host_claim_v1",
     "provider_bound","publication_prepared","remote_publication_dispatched","published",
     "publication_cleanup","publication_sealed","archive_cleanup_receipt","publication_non_verifiable","task_verification_failed",
-    "recovery_decision_required","provider_result","blocked","task_confirmed","atomic_native_grant_v1","atomic_native_attempt_v1","atomic_native_result_v1"))
+    "recovery_decision_required","provider_result","blocked","task_confirmed","atomic_native_grant_v1","atomic_native_attempt_v1","atomic_native_result_v1","execution_sealed","terminal_cleanup_receipt"))
 _MAX_EVENTS = 10000
 _MAX_ARTIFACT = 64 * 1024 * 1024
 def _id(value):
@@ -128,6 +128,25 @@ def _event(conn,binding,seq,kind,payload):
         if not isinstance(tokens,dict) or any(type(tokens.get(k)) is not int or tokens[k]<0 for k in ("input","output")):
             raise HistoryHold("invalid token settlement")
         event["tokens"]={k:tokens[k] for k in ("input","output")}
+    if kind=="execution_sealed":
+        if payload.get("outcome") not in ("failed","cancelled") or not isinstance(payload.get("base"),str) or not _COMMIT.fullmatch(payload["base"]):
+            raise HistoryHold("invalid terminal outcome")
+        if not _id(payload.get("lease_id")):raise HistoryHold("invalid terminal lease")
+        for key in ("inventory_sha256","proof_sha","record_sha"):
+            if not isinstance(payload.get(key),str) or not _SHA256.fullmatch(payload[key]):raise HistoryHold("invalid terminal digest")
+            event[key]=payload[key]
+        fs=payload.get("files")
+        if not isinstance(fs,dict) or not fs or any(not _path(p) or not isinstance(d,str) or not _SHA256.fullmatch(d) for p,d in fs.items()):
+            raise HistoryHold("invalid terminal candidate manifest")
+        event.update(outcome=payload["outcome"],base=payload["base"],lease_id=payload["lease_id"],
+            files=[{"path":p,"sha256":d} for p,d in sorted(fs.items()) if any(p.startswith(prefix) for prefix in binding.path_prefixes)],
+            artifact=_artifact(conn,binding.artifacts,payload.get("evidence")))
+    if kind=="terminal_cleanup_receipt":
+        if payload.get("outcome") not in ("failed","cancelled"):raise HistoryHold("invalid terminal receipt")
+        event["outcome"]=payload["outcome"]
+        for key in ("archive_sha256","manifest_sha256","receipt_sha256"):
+            if not isinstance(payload.get(key),str) or not _SHA256.fullmatch(payload[key]):raise HistoryHold("invalid terminal receipt digest")
+            event[key]=payload[key]
     if kind=="publication_sealed":
         if not _id(payload.get("lease_id")) or not isinstance(payload.get("inventory_sha256"),str) or not _SHA256.fullmatch(payload["inventory_sha256"]):
             raise HistoryHold("invalid publication seal")
@@ -150,7 +169,7 @@ def read_snapshot(binding,run_id,authorize):
         conn.execute("BEGIN")
         row=conn.execute("SELECT repo_id,operation_id,release_id,status FROM runs WHERE run_id=?",(run_id,)).fetchone()
         if row is None or row[0]!=binding.scope.repo_id: raise HistoryDenied("run outside source scope")
-        if not _id(row[1]) or not _id(row[2]) or row[3] not in ("active","suspended","completed"):
+        if not _id(row[1]) or not _id(row[2]) or row[3] not in ("active","suspended","completed","failed","cancelled"):
             raise HistoryHold("unsupported run metadata")
         events=[]
         for seq,kind,raw in conn.execute("SELECT seq,kind,payload FROM run_events WHERE run_id=? ORDER BY seq LIMIT ?",(run_id,_MAX_EVENTS+1)):
@@ -176,8 +195,21 @@ def read_snapshot(binding,run_id,authorize):
                 if not ready or len(receipts)!=1 or receipts[0]["seq"]!=seal["seq"]+1 or cleanup[0]["seq"]!=seal["seq"]+2 or cleanup[0]["seq"]!=len(events):
                     raise HistoryHold("archived cleanup finalization mismatch")
             else:raise HistoryHold("sealed run is not in valid lifecycle")
+        terminal_seals=[e for e in events if e["kind"]=="execution_sealed"]
+        terminal_receipts=[e for e in events if e["kind"]=="terminal_cleanup_receipt"]
+        if terminal_seals or terminal_receipts:
+            if len(terminal_seals)!=1 or publications or cleanup or seals or receipts:
+                raise HistoryHold("ambiguous terminal seal")
+            ts=terminal_seals[0]
+            if row[3]=="active":
+                if terminal_receipts or ts["seq"]!=len(events):raise HistoryHold("sealed terminal ledger changed")
+            elif row[3] in ("failed","cancelled"):
+                if len(terminal_receipts)!=1 or terminal_receipts[0]["outcome"]!=row[3] or ts["outcome"]!=row[3] or terminal_receipts[0]["seq"]!=ts["seq"]+1 or terminal_receipts[0]["seq"]!=len(events):
+                    raise HistoryHold("terminal finalization mismatch")
+            else:raise HistoryHold("invalid terminal status")
+            ready=True
         ready=ready or sealed
-        if row[3]=="completed" and not ready: raise HistoryHold("completion not independently evidenced")
+        if row[3] in ("completed","failed","cancelled") and not ready: raise HistoryHold("completion not independently evidenced")
         record={"schema":"omnimem-run-history/1","scope":asdict(binding.scope),"run_id":run_id,
                 "operation_id":row[1],"release_id":row[2],"status":row[3],"watermark":len(events),
                 "events":events,"archive_ready":ready}
@@ -185,6 +217,9 @@ def read_snapshot(binding,run_id,authorize):
             pre={**record,"status":"active","events":events[:seals[0]["seq"]],"watermark":seals[0]["seq"]}
             if digest_record(pre)!=receipts[0]["archive_sha256"]:
                 raise HistoryHold("cleanup receipt not bound to pre-cleanup archive")
+        if terminal_seals and row[3] in ("failed","cancelled"):
+            pre={**record,"status":"active","events":events[:terminal_seals[0]["seq"]],"watermark":terminal_seals[0]["seq"]}
+            if digest_record(pre)!=terminal_receipts[0]["archive_sha256"]:raise HistoryHold("terminal cleanup not bound to pre-archive")
         _allow(authorize,binding.scope,"read")
         return {"record":record,"sha256":digest_record(record)}
     except (sqlite3.Error,ValueError,UnicodeError,TypeError): raise HistoryHold("source snapshot unavailable or malformed") from None
@@ -226,7 +261,7 @@ class PostgresHistoryArchive:
         _allow(authorize,scope,"archive")
         snapshot=read_snapshot(binding,run_id,authorize)
         record=snapshot["record"]; digest=snapshot["sha256"]; keys=_keys(scope,run_id)
-        rank={"active":0,"suspended":1,"completed":2}[record["status"]]
+        rank={"active":0,"suspended":1,"completed":2,"failed":2,"cancelled":2}[record["status"]]
         try:
             with self.connect() as c:
                 c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",(json.dumps(keys),))
@@ -237,10 +272,10 @@ class PostgresHistoryArchive:
                         _allow(authorize,scope,"archive")
                         return prior
                     old=prior["record"]
-                    if (old["status"]=="completed" or record["watermark"]<old["watermark"]
+                    if (old["status"] in ("completed","failed","cancelled") or record["watermark"]<old["watermark"]
                         or record["events"][:old["watermark"]]!=old["events"]
                         or record["operation_id"]!=old["operation_id"] or record["release_id"]!=old["release_id"]
-                        or (record["watermark"]==old["watermark"] and rank<={"active":0,"suspended":1,"completed":2}[old["status"]])):
+                        or (record["watermark"]==old["watermark"] and rank<={"active":0,"suspended":1,"completed":2,"failed":2,"cancelled":2}[old["status"]])):
                         raise HistoryHold("nonmonotonic or conflicting source snapshot")
                 _allow(authorize,scope,"archive")
                 c.execute("INSERT INTO om_run_history(profile_id,project_id,source_id,repo_id,run_id,digest,watermark,status_rank,record) "+

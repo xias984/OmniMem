@@ -50,7 +50,13 @@ class AtomicFinalizer:
         if lease is None or not lease["closed"]:
             custody.seal_for_archive_cleanup(run,nonce,inv)
         else:need(lease["inventory_sha256"]==inv)
-        store.seal_published_run_for_cleanup(run,nonce,inv)
+        terminal=pub.get("protocol")=="nova-atomic-terminal-v1"
+        if terminal:
+            store.seal_terminal_run_for_cleanup(run,pub,nonce,inv)
+            identity={"base":pub["base"],"outcome":pub["outcome"],"terminal":"execution_sealed"}
+        else:
+            store.seal_published_run_for_cleanup(run,nonce,inv)
+            identity={"commit":pub["sha"],"ref":pub["ref"],"terminal":"publication_sealed"}
         # Exact proof bytes go to a durable, scope-specific root; no raw model output to index.
         evidence=pub["evidence"];data=store.read_artifact(evidence)
         need(h.hashlib.sha256(data).hexdigest()==evidence)
@@ -60,14 +66,12 @@ class AtomicFinalizer:
         if manifest_path.exists():
             need(not manifest_path.is_symlink())
             manifest=json.loads(manifest_path.read_text())
-            need(manifest=={"run_id":run,"archive_sha256":manifest["archive_sha256"],"commit":pub["sha"],
-                           "ref":pub["ref"],"resources":[resource],"terminal":"publication_sealed"})
+            need(manifest=={"run_id":run,"archive_sha256":manifest["archive_sha256"],**identity,"resources":[resource]})
         else:
             need(record["status"]=="active" and not (lease and lease["closed"]))
             att=c.notify(run)
             need(att["archive_sha256"]==fresh["sha256"] and att["retained"] is True and att["index"]=="verified")
-            manifest={"run_id":run,"archive_sha256":fresh["sha256"],"commit":pub["sha"],"ref":pub["ref"],
-                      "resources":[resource],"terminal":"publication_sealed"}
+            manifest={"run_id":run,"archive_sha256":fresh["sha256"],**identity,"resources":[resource]}
             durable(manifest_path,json.dumps(manifest,sort_keys=True,separators=(",",":")).encode())
         def resolve(rid):
             x=Custody.read_archive_seal(custody.path,rid)
@@ -79,9 +83,10 @@ class AtomicFinalizer:
             lambda kind:port if kind=="stage" else None)
         receipt=custody.close_archived(run,manifest,lambda _:cleanup.finish(run))
         need(not port.validate(resource))
-        store.complete_archived_cleanup(run,manifest,receipt)
+        if terminal:store.complete_terminal_cleanup(run,manifest,receipt)
+        else:store.complete_archived_cleanup(run,manifest,receipt)
         after=h.read_snapshot(b,run,c.authorize)
         final=c.notify(run)
-        need(after["record"]["status"]=="completed" and final["archive_sha256"]==after["sha256"] and
+        need(after["record"]["status"]==(pub["outcome"] if terminal else "completed") and final["archive_sha256"]==after["sha256"] and
              final["index"]=="verified" and final["retained"] is True)
         return True
