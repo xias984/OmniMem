@@ -75,3 +75,48 @@ def test_operational_factory_requires_owned_campaign_and_cancel_root(config,tmp_
     assert type(e.value).__name__ in ("HistoryHold","Uncertain","ValueError")
     (config["durable_root"]/"cancel").mkdir(mode=0o700)
     with pytest.raises(h.HistoryHold):host_factory(config,pod,tmp_path)
+
+def test_background_factory_uses_same_scope_queues_and_scheduler(config):
+    config["background"]=True
+    ports=host.archive_ports(**config)
+    wa=ports["archive_worker"];fa=ports["archive_run"]
+    assert wa.queue.scope==config["worker_scope"]
+    assert fa.queue.scope==config["scope"]
+    assert wa.queue.fingerprint==fa.queue.fingerprint==config["fingerprint"]
+    from tools.omnimem_archive_scheduler import ArchiveScheduler
+    worker=ArchiveScheduler(wa,fa)
+    assert worker.queues["worker"] is wa.queue and worker.queues["pre"] is worker.queues["final"] is fa.queue
+
+def test_archival_wait_is_not_a_cleanup_receipt():
+    from tools.omnimem_archive_scheduler import require_done
+    from nova_core.runtime.archive_pending import ArchivePending
+    for status in ("pending","running","retry"):
+        with pytest.raises(ArchivePending) as err:require_done({"index_id":"a"*64,"status":status},"worker")
+        assert err.value.phase=="worker" and err.value.index_id=="a"*64
+    with pytest.raises(h.HistoryHold):require_done({"index_id":"a"*64,"status":"hold"},"worker")
+    assert require_done({"index_id":"a"*64,"status":"done"},"worker") is None
+
+def test_scheduler_only_continues_bound_done_job(monkeypatch):
+    from tools.omnimem_archive_scheduler import ArchiveScheduler
+    from nova_core.private_pilot.atomic_campaign import AtomicCampaign
+    from nova_core.private_pilot.atomic_campaign_linux import LinuxAtomicCampaignHost
+    campaign=object.__new__(AtomicCampaign);host=object.__new__(LinuxAtomicCampaignHost)
+    scheduler=object.__new__(ArchiveScheduler);host.archive_scheduler=scheduler
+    campaign.store=host.store=object();calls=[]
+    state={"state":"archive_pending","archive":{"phase":"pre","index_id":"a"*64}}
+    monkeypatch.setattr(campaign,"status",lambda:state)
+    monkeypatch.setattr(campaign,"resume_archive",lambda execute:calls.append(execute) or {"state":"ready"})
+    class Queue:
+        value="pending"
+        def drain_once(self):return {"status":"idle"}
+        def status(self,ident):
+            assert ident=="a"*64
+            return {"index_id":ident,"status":self.value,"attempts":1}
+    q=Queue()
+    scheduler.queues={"worker":Queue(),"pre":q,"final":q}
+    for st in ("pending","running","retry","hold"):
+        q.value=st;assert scheduler.tick(campaign,host)["campaign"]==state and calls==[]
+    q.value="done"
+    assert scheduler.tick(campaign,host)["campaign"]=={"state":"ready"} and calls==[host]
+    host.store=object()
+    with pytest.raises(h.HistoryDenied):scheduler.tick(campaign,host)

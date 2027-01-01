@@ -94,7 +94,7 @@ class WorkerArchive:
     """Bound to a trusted native reader by the calling host; no arbitrary import API."""
     def __init__(self,scope,owner,root,connect,index,receipts,authorize,embed,fingerprint):
         self.scope=scope;self.owner=owner;self.root=_private(root,True);self.connect=connect
-        self.index=index;self.receipts=receipts;self.authorize=authorize;self.embed=embed;self.fingerprint=fingerprint
+        self.index=index;self.receipts=receipts;self.authorize=authorize;self.embed=embed;self.fingerprint=fingerprint;self.queue=None
     def _keys(self,rid):return (*asdict(self.scope).values(),rid)
     def lookup(self,rid):
         h._allow(self.authorize,self.scope,"lookup");h._run_id(rid)
@@ -134,8 +134,12 @@ class WorkerArchive:
         return queue.enqueue(self.prepare(core,rid,raw_path))
     def __call__(self,core,rid,raw_path):
         snap=self.prepare(core,rid,raw_path)
-        s.ensure_index(s.index_record(snap,self.fingerprint),self.index,self.receipts,self.embed,
-                       lambda:h._allow(self.authorize,self.scope,"index"))
+        if self.queue is not None:
+            from tools.omnimem_archive_scheduler import require_done
+            require_done(self.queue.enqueue(snap),"worker")
+        else:
+            s.ensure_index(s.index_record(snap,self.fingerprint),self.index,self.receipts,self.embed,
+                           lambda:h._allow(self.authorize,self.scope,"index"))
         need(project_worker(self.scope,self.owner,rid,core.result_status(rid))==snap)
         need(self.attest(rid)==snap["sha256"])
         h._allow(self.authorize,self.scope,"archive")

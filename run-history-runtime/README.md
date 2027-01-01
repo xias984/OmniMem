@@ -115,3 +115,19 @@ state machine and continues to require exact archive/index attestation.
 A subsequent gate must wire the queue scheduler and guarded
 CHECKPOINTED/ARCHIVE_PENDING continuation; this candidate does not change
 production services or claim background cleanup or codebase reconstruction.
+
+### Archive-required background host seam (candidate)
+`archive_ports(..., background=True)` creates both durable queues using the
+same scope and embedding fingerprint as the archive adapters. The worker
+and finalizer callbacks return no attestation while the exact job is pending.
+The native Core's archive_pending state persists the phase and index ID.
+A host created by `build_archive_campaign_host` exposes
+`host.archive_scheduler.tick(campaign, host)`: bounded processing of one
+job per scope, then only the same active campaign lot if the exact job is
+done. This still revalidates the native capture, receipt, scope and index
+before cleanup. The scheduler cannot admit provider work or a later lot.
+If the worker or index is unavailable, no legacy downgrade is allowed.
+No service/timer is installed by this API. Deployment requires the additive
+payload and queue migrations, exact trusted configuration and a provisioned
+scheduler invocation. The eventual Docs Writer r3 consumes the native
+verified final receipt and its timestamp, not the queue's retry timestamp.

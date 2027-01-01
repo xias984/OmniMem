@@ -15,8 +15,8 @@ def _disjoint(a,b):
 
 def archive_ports(*,store,scope,worker_scope,owner,durable_root,temporary_root,
                   path_prefixes,connect,chroma_url,authorize,embed,fingerprint,
-                  chroma_tenant="default_tenant",chroma_database="default_database"):
-    if not (isinstance(scope,h.Scope) and isinstance(worker_scope,h.Scope)
+                  chroma_tenant="default_tenant",chroma_database="default_database",background=False):
+    if not (type(background) is bool and isinstance(scope,h.Scope) and isinstance(worker_scope,h.Scope)
             and (scope.profile_id,scope.project_id,scope.repo_id)==
                 (worker_scope.profile_id,worker_scope.project_id,worker_scope.repo_id)
             and scope.source_id!=worker_scope.source_id and h._id(owner)
@@ -47,8 +47,20 @@ def archive_ports(*,store,scope,worker_scope,owner,durable_root,temporary_root,
         return scope,run
     coordinator=s.HistoryCoordinator([source],h.PostgresHistoryArchive(connect),index,
         receipts,authorize,verify_event,embed,fingerprint)
-    return {"archive_worker":WorkerArchive(worker_scope,owner,captures,connect,index,receipts,authorize,embed,fingerprint),
-            "archive_run":AtomicFinalizer(source,coordinator,journal)}
+    worker=WorkerArchive(worker_scope,owner,captures,connect,index,receipts,authorize,embed,fingerprint)
+    queue=None
+    if background:
+        from tools.omnimem_history_queue import IndexQueue
+        def lookup_run(sc,rid,digest):
+            return coordinator.archive.lookup(sc,rid,digest,authorize)
+        def lookup_worker(sc,rid,digest):
+            if sc!=worker_scope:raise h.HistoryDenied("worker scope mismatch")
+            snap=worker.lookup(rid)
+            if snap["sha256"]!=digest:raise h.HistoryHold("worker archive digest mismatch")
+            return snap
+        queue=IndexQueue(connect,scope,fingerprint,lookup_run,index,receipts,embed,authorize)
+        worker.queue=IndexQueue(connect,worker_scope,fingerprint,lookup_worker,index,receipts,embed,authorize)
+    return {"archive_worker":worker,"archive_run":AtomicFinalizer(source,coordinator,journal,queue)}
 
 def build_archive_campaign_host(*,archive_config,pod,seed_home,result_key,proof_key,issuer_key,
                                 companion,observe_quota,campaign_root,proof_root):
@@ -72,6 +84,10 @@ def build_archive_campaign_host(*,archive_config,pod,seed_home,result_key,proof_
     ports=archive_ports(**archive_config)
     cancel=CancelRequests(durable/"cancel")
     prove=RegisteredTerminalProof(campaign_root,proof_root)
-    return LinuxAtomicCampaignHost(archive_config["store"],pod,seed_home,result_key,proof_key,issuer_key,
+    host=LinuxAtomicCampaignHost(archive_config["store"],pod,seed_home,result_key,proof_key,issuer_key,
         archive_config["owner"],companion,observe_quota,prove,**ports,
-        cancel_requested=cancel,require_archive=True),cancel
+        cancel_requested=cancel,require_archive=True)
+    if archive_config.get("background",False):
+        from tools.omnimem_archive_scheduler import ArchiveScheduler
+        host.archive_scheduler=ArchiveScheduler(ports["archive_worker"],ports["archive_run"])
+    return host,cancel

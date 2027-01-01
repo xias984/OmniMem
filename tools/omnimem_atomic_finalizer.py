@@ -24,9 +24,15 @@ def durable(path,data):
     finally:os.unlink(tmp)
 
 class AtomicFinalizer:
-    def __init__(self,source,coordinator,journal_root):
-        self.source=source;self.coordinator=coordinator;self.root=Path(journal_root)
+    def __init__(self,source,coordinator,journal_root,queue=None):
+        self.source=source;self.coordinator=coordinator;self.root=Path(journal_root);self.queue=queue
         need(self.root.is_absolute() and self.root.resolve(strict=True)==self.root and self.root.is_dir())
+    def _attest(self,run,phase):
+        c=self.coordinator
+        if self.queue is None:return c.notify(run)
+        from tools.omnimem_archive_scheduler import require_done
+        require_done(c.enqueue_event(run,self.queue),phase)
+        return c.attest(self.source.binding.scope,run)
     def __call__(self,store,run,pub,resource,port,nonce):
         b=self.source.binding;scope=b.scope; c=self.coordinator
         h._run_id(run);h._allow(c.authorize,scope,"archive")
@@ -69,7 +75,7 @@ class AtomicFinalizer:
             need(manifest=={"run_id":run,"archive_sha256":manifest["archive_sha256"],**identity,"resources":[resource]})
         else:
             need(record["status"]=="active" and not (lease and lease["closed"]))
-            att=c.notify(run)
+            att=self._attest(run,"pre")
             need(att["archive_sha256"]==fresh["sha256"] and att["retained"] is True and att["index"]=="verified")
             manifest={"run_id":run,"archive_sha256":fresh["sha256"],**identity,"resources":[resource]}
             durable(manifest_path,json.dumps(manifest,sort_keys=True,separators=(",",":")).encode())
@@ -86,7 +92,7 @@ class AtomicFinalizer:
         if terminal:store.complete_terminal_cleanup(run,manifest,receipt)
         else:store.complete_archived_cleanup(run,manifest,receipt)
         after=h.read_snapshot(b,run,c.authorize)
-        final=c.notify(run)
+        final=self._attest(run,"final")
         need(after["record"]["status"]==(pub["outcome"] if terminal else "completed") and final["archive_sha256"]==after["sha256"] and
              final["index"]=="verified" and final["retained"] is True)
         return True
