@@ -350,3 +350,19 @@ Tutti i dati rimangono sul tuo PC:
 - ChromaDB salva i dati in un volume Docker locale
 - Il server Node non fa nessuna richiesta verso internet
 - Il MCP server usa il tuo abbonamento Claude Team (claude.ai) — nessuna API key separata
+
+### OM-SYNC-E2A: private cleanup authority (lab candidate)
+
+The host supplies a released lease binding the native Core operation, release,
+registered HistorySource and hash of the exact acquisition inventory.
+`CleanupAuthority.verify` binds a fresh completed native snapshot and exact
+publication ref/commit to the PostgreSQL archive, Chroma receipt and retained
+artifact readback before each E1 removal. Source and durable proof roots must
+not be inside a removed worktree. No active/suspended or ambiguous terminal
+may authorize cleanup; no public endpoint or model payload grants authority.
+E2A uses actual native SQLite/PG17/Chroma with synthetic evidence and vectors
+and real Git/Podman cleanup, on a private host lab. The lease resolver and
+acquisition in the fixture are host-supplied, not the production RunControl
+lease lifecycle. E2B must wire those to the actual launcher, durable lease
+ledger, failure/cancellation semantics and deployment. No production service
+or automatically running scheduler is introduced here.
