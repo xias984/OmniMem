@@ -69,3 +69,29 @@ test('manual query and automatic sync share one nonblocking embedding lane',asyn
  await assert.rejects(serial.query('two',s2,{}),/fixture failure/);assert.equal(runs,2);
  await serial.sync('one',s);assert.equal(runs,3);
 });
+test('durable coordinator queues observed exact commit before executing and guards moved ref',async()=>{
+ const x=setup(),pending=new Map(),trace=[];
+ const jobs={
+   async enqueue(src,binding,commit){trace.push('enqueue:'+commit);const job={source:src,binding,commit};pending.set(src.project_id,job);return {created:true}},
+   async drain(src,run){const job=pending.get(src.project_id);trace.push('drain:'+job.commit);const result=await run(job,false);pending.delete(src.project_id);return {status:result}},
+   async status(){return []}
+ };
+ const service={
+   async status(_,scope){const commit=x.db.get(k(scope))??null;return {status:commit?'indexed':'not_indexed',commit,generation:commit?g:null}},
+   async sync(){throw Error('unguarded sync')},
+   async syncExpected(_,scope,job){trace.push('sync:'+job.commit);if(x.refs.get(k(scope))!==job.commit)return {status:'superseded'};x.db.set(k(scope),job.commit);return {status:'committed',commit:job.commit,generation:g}}
+ };
+ const bridge={async resolveGrant(_,scope){return {...scope,namespace:k(scope).replace('/','-'),policy_version:'v1',chunk_version:'v1',embedding_version:'v1'}},async prepare(_,scope){return {manifest:{...scope,commit:x.refs.get(k(scope))}}}};
+ const coordinator=createCodebaseCoordinator({sources:[sources[0]],service,gitBridge:bridge,authorizePrincipal:async()=>true,verifyReceipt:async()=>null,clock:()=>0,jobs});
+ await coordinator.tick();assert.deepEqual(trace,['enqueue:'+a,'drain:'+a,'sync:'+a]);assert.equal(x.db.get(k(s)),a);
+});
+test('full revision queue drains existing job instead of deadlocking on newer commit',async()=>{
+ const x=setup(),trace=[];
+ const binding={...s,namespace:'p1-s1',policy_version:'v1',chunk_version:'v1',embedding_version:'v1'};
+ const source=sources[0];
+ const jobs={async enqueue(){trace.push('full');throw Object.assign(Error('full'),{code:'QUEUE_FULL'})},async drain(_,run){trace.push('drain');return {status:await run({source,binding,commit:a},false)}},async status(){return []}};
+ const service={async status(){return {status:'not_indexed',commit:null,generation:null}},async syncExpected(){trace.push('guarded');return {status:'superseded'}}};
+ const bridge={async resolveGrant(){return binding},async prepare(){return{manifest:{...s,commit:b}}}};
+ const coordinator=createCodebaseCoordinator({sources:[source],service,gitBridge:bridge,authorizePrincipal:async()=>true,verifyReceipt:async()=>null,clock:()=>0,jobs});
+ await coordinator.tick();assert.deepEqual(trace,['full','drain','guarded']);
+});

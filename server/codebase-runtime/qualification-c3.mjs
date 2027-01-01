@@ -43,7 +43,7 @@ try{
  if(phase==='phase1'){
   await admin.query(CODEBASE_STORAGE_SCHEMA);
   await admin.query("CREATE ROLE omfixture_app LOGIN PASSWORD 'omfixture-app-only' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION");
-  await admin.query('REVOKE CREATE ON SCHEMA public FROM PUBLIC; GRANT USAGE ON SCHEMA public TO omfixture_app; GRANT SELECT, INSERT, UPDATE ON om_codebase_scope,om_codebase_stage TO omfixture_app');
+  await admin.query('REVOKE CREATE ON SCHEMA public FROM PUBLIC; GRANT USAGE ON SCHEMA public TO omfixture_app; GRANT SELECT, INSERT, UPDATE ON om_codebase_scope,om_codebase_stage TO omfixture_app; GRANT SELECT, INSERT ON om_codebase_payload TO omfixture_app');
   await init(repo1,{'a.py':'alpha\n','b.py':'before\n','c.py':'remove\n'});
   await init(repo2,{'e.py':'other\n'});await writeFile(registry,JSON.stringify(doc));
  }

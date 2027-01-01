@@ -72,7 +72,7 @@ const scopeKey = p => JSON.stringify(p.slice(0,3));
 const file = (path,text) => {const bytes=Buffer.from(text);return {path,blob_sha:createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex'),size:bytes.length}};
 const emptyDelta = {added:[],changed:[],deleted:[]};
 function storageFixture() {
-  let state={scopes:new Map(),stages:new Map()}, chain=Promise.resolve(), seq=0, allowed=true, calls=0, queries=0;
+  let state={scopes:new Map(),stages:new Map(),payloads:new Map()}, chain=Promise.resolve(), seq=0, allowed=true, calls=0, queries=0;
   let loseAck=false, losePromotionAck=false, failUpload=false, failCreate=false, corruptGet=false, wireShort=false, corruptVector=false, onQuery=null;
   const blobs=new Map(), collections=new Map([['omnimem',new Map([['legacy',{text:'legacy'}]])]]);
   const response = rows=>({rows:clone(rows),rowCount:rows.length});
@@ -91,6 +91,8 @@ function storageFixture() {
         case 'scope_lock': row=current.scopes.get(k);return response(row?[row]:[]);
         case 'stage_insert': assert(current.scopes.has(k));assert(!current.stages.has(p[3]));current.stages.set(p[3],{project_id:p[0],source_id:p[1],namespace:p[2],stage_id:p[3],collection_name:p[4],generation:p[5],manifest_digest:p[6],manifest:JSON.parse(p[7]),owner_id:p[8],status:'writing',sealed_receipt:null});return {rows:[],rowCount:1};
         case 'stage_lock': row=current.stages.get(p[3]);return response(row&&scopeKey([row.project_id,row.source_id,row.namespace])===k?[row]:[]);
+        case 'payload_insert': if(!current.payloads.has(p[0]))current.payloads.set(p[0],{stage_id:p[0],payload:Uint8Array.from(p[1]),sha256:p[2]});return response([]);
+        case 'payload_get': row=current.payloads.get(p[0]);return response(row?[row]:[]);
         case 'seal': row=current.stages.get(p[3]);if(!row||row.status!=='writing'||row.owner_id!==p[4])return response([]);row.status='sealed';row.sealed_receipt=JSON.parse(p[5]);return {rows:[],rowCount:1};
         case 'retire': row=current.stages.get(p[3]);if(!row||row.status!=='active')return response([]);row.status='retired';return {rows:[],rowCount:1};
         case 'promote': row=current.stages.get(p[3]);if(!row||row.status!=='sealed'||row.owner_id!==p[4])return response([]);row.status='active';return {rows:[],rowCount:1};
@@ -215,4 +217,13 @@ test('binding changes during embedding fail-closed; old pointer remains',async()
   h.queryHook(()=>h.approve({...integrationBinding,policy_version:'p2'}));
   await assert.rejects(sQuery(h),code('DENIED'));h.approve(integrationBinding);
   h.queryHook(null);assert.equal((await sQuery(h)).rows[0].text,'alpha');
+});
+test('private revision job does not index a moved Git tip',async()=>{
+ const h=integrated(),old=h.set({'a.js':'old'}),next=h.set({'a.js':'next'});
+ const n=h.counts();const result=await h.service.syncExpected('writer',h.defaultScope,{binding:old.binding,commit:old.manifest.commit});
+ assert.equal(result.status,'superseded');assert.equal(result.commit,next.manifest.commit);
+ assert.equal(h.counts().chunkCount,n.chunkCount);assert.equal(h.counts().readCount,n.readCount);
+ assert.equal((await h.service.status('reader',h.defaultScope)).status,'not_indexed');
+ const saved=await h.service.syncExpected('writer',h.defaultScope,{binding:next.binding,commit:next.manifest.commit});
+ assert.equal(saved.commit,next.manifest.commit);assert.equal(saved.status,'committed');
 });

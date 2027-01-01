@@ -32,3 +32,28 @@ A failed attempt backs off; there is no remote fetch, implicit retry within
 a tick, fallback model, dirty branch indexing or production activation.
 
 Manual sync and query share a nonblocking lane with scheduled sync when the coordinator is enabled; busy requests return HOLD, not a second embedding.
+
+### Durable published revisions and indexed-job scheduler (opt-in)
+Use the additive `CODEBASE_PAYLOAD_MIGRATION` and `CODEBASE_QUEUE_SCHEMA`
+as operator-owned migrations. Grant only SELECT/INSERT on immutable
+`om_codebase_payload`, SELECT/INSERT and UPDATE(status,attempts,next_at)
+on `om_codebase_job`, sequence usage; no DELETE on either. New published
+stages retain exact chunk provenance and canonical float32 network-order bytes
+(64 MiB total bounded payload); the existing receipt and pointer CAS bind that
+payload. A host-authorized `rebuildRevision(binding,{stage_id})` restores active
+or retired exact stages from PostgreSQL, validates every existing chunk and
+does not overwrite conflicts or change the active pointer. Legacy migrations
+require the intact index and matching receipt; absent legacy data stays HOLD.
+The explicit repair port is not exposed as a new HTTP route.
+
+Configure `coordinatorConfig.durableJobs` to opt in to the existing coordinator
+with durable scope/principal/ref/binding/commit jobs. Only the exact observed
+approved tip can be indexed; if it moves before execution the old job becomes
+superseded, not falsely attributed to the next revision. Already indexed
+revisions remain retained. Queue claims/retry/backpressure are durable, and
+the PostgreSQL worker advisory lock is shared with the Python history queue.
+A full queue drains existing work before accepting newer revisions. Job status
+is visible to authorized readers; existing scheduler must be invoked by the
+host. A separate operational release gate must wire the host timer and
+NovaCore's archive-pending continuation. This candidate neither installs the
+timer nor changes a production service.

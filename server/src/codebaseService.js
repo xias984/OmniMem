@@ -77,8 +77,7 @@ export function createCodebaseService({ pool, chroma, resolveGrant, gitBridge, e
     });
     return { scope, binding, storage, ports: storage.createPorts(), recheck, pin: value => { pinned = structuredClone(value); } };
   }
-  return {
-    async sync(principal, scope) {
+  async function syncInternal(principal, scope, expected=null) {
       return boundary(async () => {
         validateCaller(principal, scope);
         const ctx = await requestContext(principal, scope, 'sync');
@@ -91,13 +90,22 @@ export function createCodebaseService({ pool, chroma, resolveGrant, gitBridge, e
           if (!exact(prepared, ['binding', 'manifest', 'delta']) || !sameBinding(prepared.binding, ctx.binding) ||
               !prepared.manifest || !scopeKeys.every(k => prepared.manifest[k] === ctx.scope[k])) throw error('HOLD');
           const request = structuredClone(prepared);
+          if(expected!==null){
+            if(!sameBinding(expected.binding,ctx.binding))throw error('DENIED');
+            if(typeof expected.commit!=='string'||!(/^[a-f0-9]{40}$/).test(expected.commit))throw error('INVALID');
+            if(request.manifest.commit!==expected.commit){await ctx.recheck();return {status:'superseded',commit:request.manifest.commit}}
+          }
           ctx.pin(request.manifest);
           const result = await syncCodebase(request, ctx.ports);
           await ctx.recheck();
           return { status: result.status, commit: request.manifest.commit, generation: result.generation, receipt: result.receipt };
         } finally { locks.delete(key); }
       });
-    },
+    }
+  return {
+    sync: (principal,scope)=>syncInternal(principal,scope),
+    // Private persisted-job path; not exposed via public HTTP.
+    syncExpected: (principal,scope,job)=>syncInternal(principal,scope,job),
     async status(principal, scope) {
       return boundary(async () => {
         validateCaller(principal, scope);

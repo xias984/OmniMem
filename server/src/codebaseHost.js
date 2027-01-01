@@ -5,6 +5,7 @@ import {createHash} from 'node:crypto';
 import {createServer} from 'node:http';
 import {createCodebaseService} from './codebaseService.js';
 import {createCodebaseCoordinator,createSerializedCodebaseService} from './codebaseCoordinator.js';
+import {createCodebaseRevisionQueue} from './codebaseRevisionQueue.js';
 
 const MAX_JSON=16*1024*1024, MAX_ERR=64*1024, MAX_BODY=64*1024;
 const ID=/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -126,7 +127,9 @@ export async function createConfiguredCodebaseHost({enabled=false,python,codeRoo
   resolveGrant:async(principal,scope,operation)=>await authorizePrincipal(principal,scope,operation)===true?gitBridge.resolveGrant(principal,scope,operation):null});
  if(coordinatorConfig===null)return createPrivateCodebaseHost({enabled:true,service,authenticate});
  const serial=createSerializedCodebaseService(service);
- const coordinator=createCodebaseCoordinator({...coordinatorConfig,service:serial,gitBridge,authorizePrincipal});
+ const {durableJobs,...schedule}=coordinatorConfig;
+ const jobs=durableJobs?createCodebaseRevisionQueue({...durableJobs,pool}):null;
+ const coordinator=createCodebaseCoordinator({...schedule,jobs,service:serial,gitBridge,authorizePrincipal});
  const host=createPrivateCodebaseHost({enabled:true,service:{...serial,status:coordinator.status},authenticate});
  return {...host,coordinator};
 }

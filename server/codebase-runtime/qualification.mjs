@@ -41,7 +41,7 @@ try{
  if(phase==='phase1'){
   await admin.query(CODEBASE_STORAGE_SCHEMA);
   await admin.query("CREATE ROLE omfixture_app LOGIN PASSWORD 'omfixture-app-only' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION");
-  await admin.query('REVOKE CREATE ON SCHEMA public FROM PUBLIC; GRANT USAGE ON SCHEMA public TO omfixture_app; GRANT SELECT, INSERT, UPDATE ON om_codebase_scope,om_codebase_stage TO omfixture_app');
+  await admin.query('REVOKE CREATE ON SCHEMA public FROM PUBLIC; GRANT USAGE ON SCHEMA public TO omfixture_app; GRANT SELECT, INSERT, UPDATE ON om_codebase_scope,om_codebase_stage TO omfixture_app; GRANT SELECT, INSERT ON om_codebase_payload TO omfixture_app');
   assert.equal((await pool.query("SELECT has_schema_privilege(current_user,'public','CREATE') AS c,has_table_privilege(current_user,'om_codebase_stage','DELETE') AS d")).rows[0].c,false);
   assert.equal((await pool.query("SELECT has_table_privilege(current_user,'om_codebase_stage','DELETE') AS d")).rows[0].d,false);
   await init(repo1,{'a.py':'alpha\n','b.py':'before\n','c.py':'delete\n','d.py':'rename\n'});

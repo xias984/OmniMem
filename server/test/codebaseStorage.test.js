@@ -16,7 +16,7 @@ const scopeKey = p => JSON.stringify(p.slice(0,3));
 const file = (path,text) => {const bytes=Buffer.from(text);return {path,blob_sha:createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex'),size:bytes.length}};
 const emptyDelta = {added:[],changed:[],deleted:[]};
 function fixture() {
-  let state={scopes:new Map(),stages:new Map()}, chain=Promise.resolve(), seq=0, allowed=true, calls=0, queries=0;
+  let state={scopes:new Map(),stages:new Map(),payloads:new Map()}, chain=Promise.resolve(), seq=0, allowed=true, calls=0, queries=0;
   let loseAck=false, losePromotionAck=false, failUpload=false, failCreate=false, corruptGet=false, wireShort=false, corruptVector=false, onQuery=null;
   const blobs=new Map(), collections=new Map([['omnimem',new Map([['legacy',{text:'legacy'}]])]]);
   const response = rows=>({rows:clone(rows),rowCount:rows.length});
@@ -35,6 +35,8 @@ function fixture() {
         case 'scope_lock': row=current.scopes.get(k);return response(row?[row]:[]);
         case 'stage_insert': assert(current.scopes.has(k));assert(!current.stages.has(p[3]));current.stages.set(p[3],{project_id:p[0],source_id:p[1],namespace:p[2],stage_id:p[3],collection_name:p[4],generation:p[5],manifest_digest:p[6],manifest:JSON.parse(p[7]),owner_id:p[8],status:'writing',sealed_receipt:null});return {rows:[],rowCount:1};
         case 'stage_lock': row=current.stages.get(p[3]);return response(row&&scopeKey([row.project_id,row.source_id,row.namespace])===k?[row]:[]);
+        case 'payload_insert': if(!current.payloads.has(p[0]))current.payloads.set(p[0],{stage_id:p[0],payload:Uint8Array.from(p[1]),sha256:p[2]});return response([]);
+        case 'payload_get': row=current.payloads.get(p[0]);return response(row?[row]:[]);
         case 'seal': row=current.stages.get(p[3]);if(!row||row.status!=='writing'||row.owner_id!==p[4])return response([]);row.status='sealed';row.sealed_receipt=JSON.parse(p[5]);return {rows:[],rowCount:1};
         case 'retire': row=current.stages.get(p[3]);if(!row||row.status!=='active')return response([]);row.status='retired';return {rows:[],rowCount:1};
         case 'promote': row=current.stages.get(p[3]);if(!row||row.status!=='sealed'||row.owner_id!==p[4])return response([]);row.status='active';return {rows:[],rowCount:1};
@@ -46,7 +48,7 @@ function fixture() {
     return client;
   }};
   function col(name) {
-    const m=collections.get(name);if(!m)throw Error('missing collection');
+    const m=collections.get(name);if(!m)throw Object.assign(Error('missing collection'),{status:404});
     return {async upsert({ids,documents,embeddings,metadatas}){assert(ids.length<=128);if(failUpload)throw Error('upload fault');
       ids.forEach((id,i)=>m.set(id,{id,text:documents[i],vector:embeddings[i].map(Math.fround),metadata:clone(metadatas[i])}));
     },async count(){return m.size},async get({ids,where,limit=128,offset=0}) {
@@ -72,7 +74,7 @@ function fixture() {
   }
   const active=(b=binding)=>state.scopes.get(scopeKey([b.project_id,b.source_id,b.namespace]));
   const stages=()=>[...state.stages.values()];
-  return {store,req,active,stages,collections,calls:()=>calls,queries:()=>queries,
+  return {store,req,active,stages,collections,payloads:()=>state.payloads,calls:()=>calls,queries:()=>queries,
     revoke:()=>allowed=false,allow:()=>allowed=true,failUpload:v=>failUpload=v,failCreate:v=>failCreate=v,corruptGet:v=>corruptGet=v,wireShort:v=>wireShort=v,corruptVector:v=>corruptVector=v,
     loseAck:()=>loseAck=true,losePromotionAck:()=>losePromotionAck=true,onQuery:f=>onQuery=f};
 }
@@ -191,4 +193,37 @@ test('Chroma JSON shortest decimals round-trip to the original float32 receipt',
   await sync(f,f.req({'a.js':'alpha','b.js':'beta'},{added:['b.js'],changed:[],deleted:[]}));
   assert.equal(f.calls(),2);assert.equal((await query(f)).rows.length,2);
   f.corruptVector(true);await assert.rejects(query(f));
+});
+
+
+test('rebuild active and retired revisions from durable bytes without embedding or changing pointer',async()=>{
+ const f=fixture();await sync(f,f.req({'a.js':'old'}));const old=clone(f.active());
+ await sync(f,f.req({'a.js':'new'},{added:[],changed:['a.js'],deleted:[]}));const current=clone(f.active()),n=f.calls();
+ for(const id of [old.active_stage_id,current.active_stage_id]){
+   const stage=f.stages().find(x=>x.stage_id===id);
+   const before=clone([...f.collections.get(stage.collection_name).values()]);
+   f.collections.delete(stage.collection_name);
+   const receipt=await f.store().rebuildRevision(binding,{stage_id:id});
+   assert.deepEqual(receipt,stage.sealed_receipt);
+   assert.deepEqual([...f.collections.get(stage.collection_name).values()],before);
+ }
+ assert.deepEqual(f.active(),current);assert.equal(f.calls(),n);
+ assert.equal((await query(f)).rows[0].text,'new');
+});
+test('legacy migration requires existing exact Chroma and cannot invent data',async()=>{
+ const f=fixture();await sync(f,f.req({'a.js':'alpha'}));const id=f.active().active_stage_id,stage=f.stages().find(x=>x.stage_id===id);
+ f.payloads().delete(id);const old=clone([...f.collections.get(stage.collection_name).values()]);
+ await f.store().rebuildRevision(binding,{stage_id:id});assert(f.payloads().has(id));
+ f.payloads().delete(id);f.collections.delete(stage.collection_name);
+ await assert.rejects(f.store().rebuildRevision(binding,{stage_id:id}));
+ assert.equal(f.collections.has(stage.collection_name),false);assert.equal(f.calls(),1);
+});
+test('payload or index corruption and wrong scope fail closed',async()=>{
+ const f=fixture();await sync(f,f.req({'a.js':'a'}));const id=f.active().active_stage_id,stage=f.stages().find(x=>x.stage_id===id);
+ const payload=f.payloads().get(id);payload.payload[0]^=1;
+ await assert.rejects(f.store().rebuildRevision(binding,{stage_id:id}));payload.payload[0]^=1;
+ f.corruptVector(true);await assert.rejects(f.store().rebuildRevision(binding,{stage_id:id}));f.corruptVector(false);
+ await assert.rejects(f.store().rebuildRevision({...binding,project_id:'other'},{stage_id:id}));
+ f.revoke();await assert.rejects(f.store().rebuildRevision(binding,{stage_id:id}));
+ assert.equal(f.collections.has(stage.collection_name),true);assert.equal(f.calls(),1);
 });
