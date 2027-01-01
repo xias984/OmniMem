@@ -79,6 +79,63 @@ def _vector(values):
     if not all(math.isfinite(x) for x in result) or not any(x!=0 for x in result):raise h.HistoryHold("invalid vector")
     return result
 
+def vector_payload(values):
+    """Canonical network-order float32, independent of host architecture."""
+    v=_vector(values)
+    raw=struct.pack("!"+"f"*len(v),*v)
+    return raw,hashlib.sha256(raw).hexdigest()
+
+def decode_vector(raw,sha):
+    if not isinstance(raw,(bytes,memoryview)) or not 4<=len(raw)<=16384 or len(raw)%4:
+        raise h.HistoryHold("invalid vector payload")
+    raw=bytes(raw)
+    if hashlib.sha256(raw).hexdigest()!=sha:raise h.HistoryHold("vector payload digest mismatch")
+    v=_vector(struct.unpack("!"+"f"*(len(raw)//4),raw))
+    if vector_payload(v)!=(raw,sha):raise h.HistoryHold("noncanonical vector payload")
+    return v
+
+def index_receipt(spec,vector):
+    return {"index_id":spec["id"],"archive_sha256":spec["metadata"]["archive_sha256"],
+            "embedding":spec["metadata"]["embedding"],"vector_sha256":h.digest_record(vector)}
+
+def verify_index(spec,index,receipts):
+    """Read-only attestation; missing or inconsistent bytes always HOLD."""
+    vector=receipts.load_vector(spec["id"]);actual=index.read(spec)
+    if vector is None or actual is None or vector_payload(vector)!=vector_payload(actual) or receipts.get(spec["id"])!=index_receipt(spec,vector):
+        raise h.HistoryHold("unverified index")
+    return vector
+
+def ensure_index(spec,index,receipts,embed,allow):
+    """Durably capture canonical bytes before publishing Chroma.
+    Legacy hashes may be migrated only from an exact, preexisting index.
+    A completed receipt is immutable; absent Chroma can be rebuilt from bytes.
+    """
+    allow()
+    ident=spec["id"];receipt=receipts.get(ident);saved=receipts.load_vector(ident);actual=index.read(spec)
+    if saved is None:
+        if receipt is not None:
+            if actual is None or receipt!=index_receipt(spec,actual):
+                raise h.HistoryHold("legacy receipt lacks verified vector")
+            candidate=actual
+        else:
+            if actual is not None:raise h.HistoryHold("unattested legacy index")
+            candidate=_vector(embed(spec["document"]))
+        allow()
+        saved=receipts.save_vector(ident,candidate)
+    if receipt is not None and receipt!=index_receipt(spec,saved):
+        raise h.HistoryHold("receipt and canonical vector mismatch")
+    if actual is not None and vector_payload(actual)!=vector_payload(saved):
+        raise h.HistoryHold("index and canonical vector mismatch")
+    if actual is None:
+        allow()
+        index.put(spec,saved)
+    actual=index.read(spec)
+    if actual is None or vector_payload(actual)!=vector_payload(saved):
+        raise h.HistoryHold("index readback mismatch")
+    allow()
+    receipts.save(ident,index_receipt(spec,saved))
+    return verify_index(spec,index,receipts)
+
 class ChromaHistory:
     """Explicit host-configured private Chroma v2 endpoint, no default embeddings."""
     def __init__(self,base,tenant="default_tenant",database="default_database"):
@@ -147,11 +204,17 @@ class ChromaHistory:
             return list(zip(*cols))
         except (KeyError,IndexError,TypeError,ValueError):raise h.HistoryHold("query malformed") from None
 
+INDEX_VECTOR_MIGRATION="""
+CREATE TABLE IF NOT EXISTS om_run_history_vector (
+ index_id text PRIMARY KEY, payload bytea NOT NULL, sha256 text NOT NULL,
+ CHECK (octet_length(payload) BETWEEN 4 AND 16384 AND octet_length(payload)%4=0)
+);
+"""
 INDEX_SCHEMA="""
 CREATE TABLE om_run_history_index (
  index_id text PRIMARY KEY, receipt text NOT NULL
 );
-"""
+"""+INDEX_VECTOR_MIGRATION
 class IndexReceipts:
     def __init__(self,connect):self.connect=connect
     def get(self,index_id):
@@ -167,6 +230,26 @@ class IndexReceipts:
             if self.get(index_id)!=receipt:raise h.HistoryHold("index receipt conflict")
         except h.HistoryHold:raise
         except Exception:raise h.HistoryHold("index receipt unverified") from None
+
+    def load_vector(self,index_id):
+        if not h._SHA256.fullmatch(index_id):raise h.HistoryHold("invalid index id")
+        try:
+            with self.connect() as c:
+                row=c.execute("SELECT payload,sha256 FROM om_run_history_vector WHERE index_id=%s",(index_id,)).fetchone()
+            return decode_vector(row[0],row[1]) if row else None
+        except h.HistoryHold:raise
+        except Exception:raise h.HistoryHold("canonical vector unavailable") from None
+    def save_vector(self,index_id,vector):
+        if not h._SHA256.fullmatch(index_id):raise h.HistoryHold("invalid index id")
+        raw,sha=vector_payload(vector)
+        try:
+            with self.connect() as c:
+                c.execute("INSERT INTO om_run_history_vector(index_id,payload,sha256) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING",(index_id,raw,sha))
+            result=self.load_vector(index_id)
+            if result is None or vector_payload(result)!=(raw,sha):raise h.HistoryHold("canonical vector conflict")
+            return result
+        except h.HistoryHold:raise
+        except Exception:raise h.HistoryHold("canonical vector commit uncertain") from None
 
 @dataclass(frozen=True)
 class HistorySource:
@@ -188,19 +271,7 @@ class HistoryCoordinator:
     def _process(self,source,run):
         b=source.binding;scope=b.scope;h._allow(self.authorize,scope,"index")
         snapshot=self.archive.sync(b,run,self.authorize);spec=index_record(snapshot,self.fingerprint)
-        receipt=self.receipts.get(spec["id"]); vector=self.index.read(spec)
-        expected_base={"index_id":spec["id"],"archive_sha256":snapshot["sha256"],"embedding":self.fingerprint}
-        if receipt is not None:
-            if vector is None or receipt!={**expected_base,"vector_sha256":h.digest_record(vector)}:raise h.HistoryHold("index/receipt mismatch")
-        else:
-            h._allow(self.authorize,scope,"index")
-            expected=_vector(self.embed(spec["document"]))
-            if vector is not None and vector!=expected:raise h.HistoryHold("unattested vector mismatch")
-            if vector is None:self.index.put(spec,expected)
-            vector=self.index.read(spec)
-            if vector!=expected:raise h.HistoryHold("index readback mismatch")
-            h._allow(self.authorize,scope,"index")
-            self.receipts.save(spec["id"],{**expected_base,"vector_sha256":h.digest_record(vector)})
+        ensure_index(spec,self.index,self.receipts,self.embed,lambda:h._allow(self.authorize,scope,"index"))
         h._allow(self.authorize,scope,"index")
         try: evidence=verify_retained(snapshot["record"],source.retained_root)
         except h.HistoryHold:return {"run_id":run,"archive_sha256":snapshot["sha256"],"index":"verified","retained":False,"cleanup":"HOLD"}
@@ -227,13 +298,23 @@ class HistoryCoordinator:
             scope,run=binding;h._run_id(run)
             return self._process(self.sources[scope],run)
         finally:self.lock.release()
+    def enqueue_event(self,event_id,queue):
+        """Project the exact native revision into PostgreSQL and return its job.
+        This is not a cleanup attestation and performs no embedding.
+        """
+        binding=self.verify_event(event_id)
+        if not isinstance(binding,tuple) or len(binding)!=2 or binding[0] not in self.sources:raise h.HistoryDenied("unbound event")
+        scope,run=binding;h._run_id(run)
+        if queue.scope!=scope or queue.fingerprint!=self.fingerprint:raise h.HistoryDenied("queue binding mismatch")
+        h._allow(self.authorize,scope,"index")
+        snapshot=self.archive.sync(self.sources[scope].binding,run,self.authorize)
+        return queue.enqueue(snapshot)
     def attest(self,scope,run):
         """Read-only w.r.t. source. Freshly verify the archived snapshot and index after source deletion."""
         h._allow(self.authorize,scope,"index")
         if scope not in self.sources:raise h.HistoryDenied("unbound source")
         snapshot=self.archive.latest(scope,run,self.authorize);spec=index_record(snapshot,self.fingerprint)
-        vector=self.index.read(spec);receipt=self.receipts.get(spec["id"])
-        if vector is None or receipt!={"index_id":spec["id"],"archive_sha256":snapshot["sha256"],"embedding":self.fingerprint,"vector_sha256":h.digest_record(vector)}:raise h.HistoryHold("unverified index")
+        verify_index(spec,self.index,self.receipts)
         evidence=verify_retained(snapshot["record"],self.sources[scope].retained_root)
         h._allow(self.authorize,scope,"index")
         return {"run_id":run,"archive_sha256":snapshot["sha256"],"evidence":evidence,"index":"verified","retained":True,"cleanup":"HOLD_E_REQUIRED"}
@@ -247,9 +328,7 @@ class HistoryCoordinator:
             snap=self.archive.lookup(scope,metadata.get("run_id"),metadata.get("archive_sha256"),self.authorize)
             expected=index_record(snap,self.fingerprint)
             if ident!=expected["id"] or doc!=expected["document"] or metadata!=expected["metadata"]:raise h.HistoryHold("unverified search provenance")
-            stored=self.index.read(expected)
-            receipt=self.receipts.get(ident)
-            if stored is None or receipt!={"index_id":ident,"archive_sha256":snap["sha256"],"embedding":self.fingerprint,"vector_sha256":h.digest_record(stored)}:raise h.HistoryHold("unattested search result")
+            verify_index(expected,self.index,self.receipts)
             result.append({"snapshot":snap,"distance":distance})
         h._allow(self.authorize,scope,"index")
         return result

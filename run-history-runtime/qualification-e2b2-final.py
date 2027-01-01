@@ -27,7 +27,7 @@ def run():
     with psycopg.connect("host=pg dbname=postgres user=postgres") as c:
         if c.execute("SELECT to_regclass('om_run_history')").fetchone()[0] is None:
             c.execute(h.ARCHIVE_SCHEMA);c.execute(s.INDEX_SCHEMA);c.execute("CREATE ROLE history_writer LOGIN")
-            c.execute("GRANT SELECT, INSERT ON om_run_history,om_run_history_index TO history_writer")
+            c.execute("GRANT SELECT, INSERT ON om_run_history,om_run_history_index,om_run_history_vector TO history_writer")
     store=open_store(StoreConfig(f"sqlite:///{DB}",ARTS,1,DB),"atomic-native")
     src,base,g,native,runner,record=prepare(DB.parent,store)
     scope=h.Scope("profile-final","project-final","source-final",g.scope.repository)

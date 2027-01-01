@@ -89,3 +89,29 @@ vector DB are not automatically migrated by this adapter.
 The MSI CPU qualification and separate real PG/Chroma persistence test use
 synthetic history, never user documents. Installer provisioning of Ollama on
 ARM64, actual project grants/storage, and release activation remain separate.
+
+### Exact index reconstruction and durable history outbox
+Host-owned additive migration: apply `INDEX_VECTOR_MIGRATION` and
+`QUEUE_SCHEMA` before using the new candidate; grant only SELECT/INSERT on
+the canonical payload and receipt tables, SELECT/INSERT plus UPDATE(status,
+attempts) on the queue table and sequence usage. No implicit migration.
+Canonical vector bytes are network-order float32, bounded and SHA256-checked.
+An existing legacy receipt can be migrated only if its Chroma readback matches
+the immutable receipt. If both legacy bytes and the index are lost, HOLD;
+never replace an old receipt with a new embedding. A missing Chroma index
+after migration is reconstructed from the retained exact bytes, without calls
+to the embedding model; conflicting existing vectors remain HOLD.
+
+The host instantiates IndexQueue for one provisioned scope and a trusted
+exact archive lookup. HistoryCoordinator.enqueue_event and WorkerArchive.enqueue
+return a durable job without embedding; scheduler invokes drain_once (one job
+per wake) explicitly. The global PostgreSQL advisory lock serializes history
+workers across scopes; enqueue has its own short scope lock. Retry/hold and
+attempt counters survive restart; capacity includes HOLD until operator
+reconciliation. No job opens a network listener or dispatches a model on
+import. Rebuild uses completed job, matching archive and saved payload; no
+embedding. Existing synchronous cleanup route remains unchanged in its
+state machine and continues to require exact archive/index attestation.
+A subsequent gate must wire the queue scheduler and guarded
+CHECKPOINTED/ARCHIVE_PENDING continuation; this candidate does not change
+production services or claim background cleanup or codebase reconstruction.

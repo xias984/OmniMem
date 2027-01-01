@@ -109,14 +109,11 @@ class WorkerArchive:
         except Exception as exc:raise h.HistoryHold("worker archive unavailable") from exc
     def attest(self,rid):
         snap=self.lookup(rid);h._allow(self.authorize,self.scope,"index")
-        spec=s.index_record(snap,self.fingerprint); vector=self.index.read(spec)
-        need(vector is not None and self.receipts.get(spec["id"])=={
-            "index_id":spec["id"],"archive_sha256":snap["sha256"],"embedding":self.fingerprint,
-            "vector_sha256":h.digest_record(vector)})
+        s.verify_index(s.index_record(snap,self.fingerprint),self.index,self.receipts)
         verify_capture(self.root,snap["record"])
         h._allow(self.authorize,self.scope,"index")
         return snap["sha256"]
-    def __call__(self,core,rid,raw_path):
+    def prepare(self,core,rid,raw_path):
         h._allow(self.authorize,self.scope,"archive");h._allow(self.authorize,self.scope,"index")
         snap=project_worker(self.scope,self.owner,rid,core.result_status(rid))
         retain_capture(self.root,raw_path,snap["record"])
@@ -129,14 +126,16 @@ class WorkerArchive:
             need(self.lookup(rid)==snap)
         except (h.HistoryDenied,h.HistoryHold):raise
         except Exception as exc:raise h.HistoryHold("worker archive commit uncertain") from exc
-        spec=s.index_record(snap,self.fingerprint); prior=self.receipts.get(spec["id"])
-        vector=self.index.read(spec)
-        if prior is None:
-            expect=s._vector(self.embed(spec["document"]))
-            if vector is None:self.index.put(spec,expect)
-            need(self.index.read(spec)==expect)
-            self.receipts.save(spec["id"],{"index_id":spec["id"],"archive_sha256":snap["sha256"],
-                "embedding":self.fingerprint,"vector_sha256":h.digest_record(expect)})
+        need(project_worker(self.scope,self.owner,rid,core.result_status(rid))==snap)
+        h._allow(self.authorize,self.scope,"archive")
+        return snap
+    def enqueue(self,core,rid,raw_path,queue):
+        if queue.scope!=self.scope or queue.fingerprint!=self.fingerprint:raise h.HistoryDenied("queue binding mismatch")
+        return queue.enqueue(self.prepare(core,rid,raw_path))
+    def __call__(self,core,rid,raw_path):
+        snap=self.prepare(core,rid,raw_path)
+        s.ensure_index(s.index_record(snap,self.fingerprint),self.index,self.receipts,self.embed,
+                       lambda:h._allow(self.authorize,self.scope,"index"))
         need(project_worker(self.scope,self.owner,rid,core.result_status(rid))==snap)
         need(self.attest(rid)==snap["sha256"])
         h._allow(self.authorize,self.scope,"archive")

@@ -74,7 +74,7 @@ def run_one(outcome):
 def run():
     with psycopg.connect("host=pg dbname=postgres user=postgres") as c:
         c.execute(h.ARCHIVE_SCHEMA);c.execute(s.INDEX_SCHEMA);c.execute("CREATE ROLE history_writer LOGIN")
-        c.execute("GRANT SELECT, INSERT ON om_run_history,om_run_history_index TO history_writer")
+        c.execute("GRANT SELECT, INSERT ON om_run_history,om_run_history_index,om_run_history_vector TO history_writer")
     for outcome in ("failed","cancelled","unknown"):run_one(outcome)
 def restart():
     for outcome in ("failed","cancelled"):

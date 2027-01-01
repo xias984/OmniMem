@@ -35,7 +35,7 @@ def dbinit():
     import psycopg
     with psycopg.connect("host=pg dbname=postgres user=postgres") as c:
         c.execute(WORKER_SCHEMA);c.execute(s.INDEX_SCHEMA);c.execute("CREATE ROLE history_writer LOGIN")
-        c.execute("GRANT SELECT, INSERT ON om_worker_history,om_run_history_index TO history_writer")
+        c.execute("GRANT SELECT, INSERT ON om_worker_history,om_run_history_index,om_run_history_vector TO history_writer")
 def worker_archive(rid):
     a=archive(); print(a(core(),rid,ART/rid/"stdout.raw"))
 def attest(rid):
