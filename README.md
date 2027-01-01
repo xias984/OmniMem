@@ -366,3 +366,17 @@ acquisition in the fixture are host-supplied, not the production RunControl
 lease lifecycle. E2B must wire those to the actual launcher, durable lease
 ledger, failure/cancellation semantics and deployment. No production service
 or automatically running scheduler is introduced here.
+
+### OM-SYNC-E2B1: pre-cleanup native publication seal
+
+The native Core ledger can project an execution-terminal publication seal
+while capacity remains active and cleanup pending. The archive-ready seal
+contains the exact lease and acquisition inventory identity. D2 retains this
+pre-cleanup archive and subsequent completed revision; the final cleanup
+receipt binds to the exact earlier archive digest. The E1 verifier accepts
+publication_sealed only for an explicitly versioned manifest and validated
+native seal, not an ordinary active or suspended run. Real Custody closes
+only after E1's exact result. E2B1 lab used actual Core SQLite, host custody,
+PostgreSQL17, Chroma, Git/Podman and synthetic proof/vector; no model.
+Operational launcher invocation, resource acquisition/stop paths, failure and
+cancellation handling remain E2B2, with no production rollout or default switch.

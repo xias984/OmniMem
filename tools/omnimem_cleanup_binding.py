@@ -45,7 +45,7 @@ class CleanupAuthority:
     def verify(self, manifest):
         try:
             b=self._check_binding()
-            if (not isinstance(manifest,dict) or set(manifest)!={"run_id","archive_sha256","commit","ref","resources"}
+            if (not isinstance(manifest,dict) or set(manifest) not in ({"run_id","archive_sha256","commit","ref","resources"},{"run_id","archive_sha256","commit","ref","resources","terminal"})
                 or manifest["run_id"]!=b.run_id or digest(manifest["resources"])!=b.inventory_sha256):
                 raise CleanupHold("manifest does not match host acquisition")
             source=b.source.binding;scope=source.scope;c=self.coordinator
@@ -59,8 +59,17 @@ class CleanupAuthority:
                         raise CleanupHold("cleanup would remove authority or proof")
             fresh=h.read_snapshot(source,b.run_id,c.authorize)
             record=fresh["record"]
+            terminal=manifest.get("terminal","completed")
+            if terminal=="publication_sealed":
+                seals=[e for e in record["events"] if e["kind"]=="publication_sealed"]
+                if (record["status"]!="active" or len(seals)!=1 or seals[0]["lease_id"]!=b.lease_id
+                    or seals[0]["inventory_sha256"]!=b.inventory_sha256
+                    or seals[0]["seq"]!=record["watermark"]):
+                    raise CleanupHold("sealed publication not bound to host lease")
+            elif terminal!="completed" or record["status"]!="completed":
+                raise CleanupHold("native run not terminal")
             if (record["operation_id"]!=b.operation_id or record["release_id"]!=b.release_id
-                or record["status"]!="completed" or record["archive_ready"] is not True
+                or record["archive_ready"] is not True
                 or fresh["sha256"]!=manifest["archive_sha256"]):
                 raise CleanupHold("native terminal record not bound")
             publications=[e for e in record["events"] if e["kind"]=="published"]
@@ -78,7 +87,7 @@ class CleanupAuthority:
                 raise CleanupHold("source or archive changed during verification")
             self._check_binding()
             return {"run_id":b.run_id,"archive_sha256":fresh["sha256"],"commit":manifest["commit"],
-                    "ref":manifest["ref"],"terminal":"completed","index":"verified","retained":True}
+                    "ref":manifest["ref"],"terminal":terminal,"index":"verified","retained":True}
         except CleanupHold:
             raise
         except (h.HistoryDenied,h.HistoryHold,OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError) as exc:

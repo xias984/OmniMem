@@ -17,7 +17,7 @@ _SHA256 = re.compile(r"[a-f0-9]{64}\Z")
 _COMMIT = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})\Z")
 _KINDS = frozenset(("confirmed","resume","conflict","cancelled","pilot_host_claim_v1",
     "provider_bound","publication_prepared","remote_publication_dispatched","published",
-    "publication_cleanup","publication_non_verifiable","task_verification_failed",
+    "publication_cleanup","publication_sealed","archive_cleanup_receipt","publication_non_verifiable","task_verification_failed",
     "recovery_decision_required","provider_result","blocked","task_confirmed"))
 _MAX_EVENTS = 10000
 _MAX_ARTIFACT = 64 * 1024 * 1024
@@ -99,7 +99,7 @@ def _event(conn,binding,seq,kind,payload):
             if not isinstance(value,str): raise HistoryHold("missing verified content")
             selected.append({"path":path,"sha256":hashlib.sha256(value.encode()).hexdigest()})
         event["files"]=selected
-    if kind in ("published","publication_prepared","publication_cleanup","remote_publication_dispatched"):
+    if kind in ("published","publication_prepared","publication_cleanup","publication_sealed","remote_publication_dispatched"):
         sha=payload.get("sha")
         if not isinstance(sha,str) or not _COMMIT.fullmatch(sha): raise HistoryHold("invalid commit")
         event["commit"]=sha
@@ -109,6 +109,14 @@ def _event(conn,binding,seq,kind,payload):
             event["ref"]=ref
         if kind in ("published","publication_prepared"):
             event["artifact"]=_artifact(conn,binding.artifacts,payload.get("evidence"))
+    if kind=="publication_sealed":
+        if not _id(payload.get("lease_id")) or not isinstance(payload.get("inventory_sha256"),str) or not _SHA256.fullmatch(payload["inventory_sha256"]):
+            raise HistoryHold("invalid publication seal")
+        event.update(lease_id=payload["lease_id"],inventory_sha256=payload["inventory_sha256"])
+    if kind=="archive_cleanup_receipt":
+        for key in ("archive_sha256","manifest_sha256","receipt_sha256"):
+            if not isinstance(payload.get(key),str) or not _SHA256.fullmatch(payload[key]):raise HistoryHold("invalid cleanup digest")
+            event[key]=payload[key]
     if kind=="cancelled":
         event["artifact"]=_artifact(conn,binding.artifacts,payload.get("digest"))
     return event
@@ -132,12 +140,32 @@ def read_snapshot(binding,run_id,authorize):
             events.append(_event(conn,binding,seq,kind,json.loads(raw)))
         publications=[e for e in events if e["kind"]=="published"]
         cleanup=[e for e in events if e["kind"]=="publication_cleanup"]
+        seals=[e for e in events if e["kind"]=="publication_sealed"]
+        receipts=[e for e in events if e["kind"]=="archive_cleanup_receipt"]
         ready=(row[3]=="completed" and len(publications)==1 and len(cleanup)==1
             and publications[0]["commit"]==cleanup[0]["commit"] and cleanup[0]["seq"]>publications[0]["seq"])
+        sealed=False
+        if seals or receipts:
+            if len(seals)!=1 or len(publications)!=1:raise HistoryHold("ambiguous native seal")
+            seal=seals[0];pub=publications[0]
+            if (seal["seq"]!=pub["seq"]+1 or seal["commit"]!=pub["commit"] or seal["ref"]!=pub["ref"]):
+                raise HistoryHold("publication seal mismatch")
+            if row[3]=="active":
+                if receipts or cleanup or seal["seq"]!=len(events):raise HistoryHold("sealed ledger changed")
+                sealed=True
+            elif row[3]=="completed":
+                if not ready or len(receipts)!=1 or receipts[0]["seq"]!=seal["seq"]+1 or cleanup[0]["seq"]!=seal["seq"]+2 or cleanup[0]["seq"]!=len(events):
+                    raise HistoryHold("archived cleanup finalization mismatch")
+            else:raise HistoryHold("sealed run is not in valid lifecycle")
+        ready=ready or sealed
         if row[3]=="completed" and not ready: raise HistoryHold("completion not independently evidenced")
         record={"schema":"omnimem-run-history/1","scope":asdict(binding.scope),"run_id":run_id,
                 "operation_id":row[1],"release_id":row[2],"status":row[3],"watermark":len(events),
                 "events":events,"archive_ready":ready}
+        if seals and row[3]=="completed":
+            pre={**record,"status":"active","events":events[:seals[0]["seq"]],"watermark":seals[0]["seq"]}
+            if digest_record(pre)!=receipts[0]["archive_sha256"]:
+                raise HistoryHold("cleanup receipt not bound to pre-cleanup archive")
         _allow(authorize,binding.scope,"read")
         return {"record":record,"sha256":digest_record(record)}
     except (sqlite3.Error,ValueError,UnicodeError,TypeError): raise HistoryHold("source snapshot unavailable or malformed") from None
