@@ -47,3 +47,31 @@ def test_missing_or_unbound_config_refuses_before_operation(config,change):
         config["durable_root"]=link
     with pytest.raises((h.HistoryDenied,h.HistoryHold,ValueError)):
         host.archive_ports(**config)
+
+def test_operational_factory_instantiates_archive_required_linux_host(config):
+    from nova_core.private_pilot.atomic_campaign_linux import LinuxAtomicCampaignHost
+    from nova_core.private_pilot.atomic_host_ports import CancelRequests,RegisteredTerminalProof
+    root=config["temporary_root"];pod=root/"pod";pod.mkdir(mode=0o700)
+    campaign=root/"campaign";campaign.mkdir(mode=0o700)
+    (config["durable_root"]/"cancel").mkdir(mode=0o700)
+    host,cancel=host_factory(config,pod,campaign)
+    assert isinstance(host,LinuxAtomicCampaignHost)
+    assert isinstance(cancel,CancelRequests)
+    assert host.cancel_requested is cancel and isinstance(host.prove,RegisteredTerminalProof)
+    assert isinstance(host.archive_run,f.AtomicFinalizer) and isinstance(host.archive_worker,worker.WorkerArchive)
+
+def host_factory(config,pod,campaign):
+    return host.build_archive_campaign_host(archive_config=config,pod=pod,
+        seed_home=pod/"seed",result_key=b"a"*32,proof_key=b"b"*32,issuer_key=b"c"*32,
+        companion="companion",observe_quota=lambda:None,campaign_root=campaign,proof_root=Path.home())
+
+def test_operational_factory_requires_owned_campaign_and_cancel_root(config,tmp_path):
+    root=config["temporary_root"];pod=root/"pod";pod.mkdir(mode=0o700)
+    campaign=root/"campaign";campaign.mkdir(mode=0o700)
+    from nova_core.private_pilot.recovery_link import Uncertain
+    with pytest.raises((h.HistoryHold,ValueError,Uncertain)) as e:
+        host_factory(config,pod,campaign)
+    # A missing cancellation directory must not silently return a legacy host.
+    assert type(e.value).__name__ in ("HistoryHold","Uncertain","ValueError")
+    (config["durable_root"]/"cancel").mkdir(mode=0o700)
+    with pytest.raises(h.HistoryHold):host_factory(config,pod,tmp_path)

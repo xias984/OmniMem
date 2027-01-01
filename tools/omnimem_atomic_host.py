@@ -49,3 +49,29 @@ def archive_ports(*,store,scope,worker_scope,owner,durable_root,temporary_root,
         receipts,authorize,verify_event,embed,fingerprint)
     return {"archive_worker":WorkerArchive(worker_scope,owner,captures,connect,index,receipts,authorize,embed,fingerprint),
             "archive_run":AtomicFinalizer(source,coordinator,journal)}
+
+def build_archive_campaign_host(*,archive_config,pod,seed_home,result_key,proof_key,issuer_key,
+                                companion,observe_quota,campaign_root,proof_root):
+    """Compose the real Linux host, with both archive ports mandatory.
+
+    Operator supplies already-authorized store, project and private storage.
+    Return the cancel port separately for AtomicCampaign.request_cancel;
+    no provider dispatch or service initialization occurs here.
+    """
+    from nova_core.private_pilot.atomic_campaign_linux import LinuxAtomicCampaignHost
+    from nova_core.private_pilot.atomic_host_ports import CancelRequests,RegisteredTerminalProof
+    root=_private(Path(archive_config["temporary_root"]),True)
+    durable=_private(Path(archive_config["durable_root"]),True)
+    pod=_private(Path(pod),True)
+    campaign_root=_private(Path(campaign_root),True)
+    if not (pod!=root and campaign_root!=root and pod.is_relative_to(root)
+            and campaign_root.is_relative_to(root) and Path(proof_root)==Path.home()
+            and h._id(companion) and callable(observe_quota)):
+        raise h.HistoryHold("unbound campaign host directories")
+    _disjoint(pod,campaign_root)
+    ports=archive_ports(**archive_config)
+    cancel=CancelRequests(durable/"cancel")
+    prove=RegisteredTerminalProof(campaign_root,proof_root)
+    return LinuxAtomicCampaignHost(archive_config["store"],pod,seed_home,result_key,proof_key,issuer_key,
+        archive_config["owner"],companion,observe_quota,prove,**ports,
+        cancel_requested=cancel,require_archive=True),cancel
