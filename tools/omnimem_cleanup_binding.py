@@ -52,7 +52,7 @@ class CleanupAuthority:
             # Native ledger and proof roots must survive every deletion; never
             # accept a manifest whose worktree contains the authority/evidence.
             for resource in manifest["resources"]:
-                if resource["kind"]=="worktree":
+                if resource["kind"] in ("worktree","stage"):
                     tree=Path(resource["id"]).resolve()
                     if any(p.resolve().is_relative_to(tree) for p in
                            (source.database,source.artifacts,b.source.retained_root)):

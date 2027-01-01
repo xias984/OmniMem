@@ -18,7 +18,7 @@ _COMMIT = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})\Z")
 _KINDS = frozenset(("confirmed","resume","conflict","cancelled","pilot_host_claim_v1",
     "provider_bound","publication_prepared","remote_publication_dispatched","published",
     "publication_cleanup","publication_sealed","archive_cleanup_receipt","publication_non_verifiable","task_verification_failed",
-    "recovery_decision_required","provider_result","blocked","task_confirmed"))
+    "recovery_decision_required","provider_result","blocked","task_confirmed","atomic_native_grant_v1","atomic_native_attempt_v1","atomic_native_result_v1"))
 _MAX_EVENTS = 10000
 _MAX_ARTIFACT = 64 * 1024 * 1024
 def _id(value):
@@ -109,6 +109,25 @@ def _event(conn,binding,seq,kind,payload):
             event["ref"]=ref
         if kind in ("published","publication_prepared"):
             event["artifact"]=_artifact(conn,binding.artifacts,payload.get("evidence"))
+    if kind=="published" and payload.get("protocol")=="nova-atomic-operational-publication-v1":
+        if payload.get("commit")!=event["commit"] or not _COMMIT.fullmatch(payload.get("parent","")) or not _COMMIT.fullmatch(payload.get("tree","")):
+            raise HistoryHold("atomic publication identity mismatch")
+        fs=payload.get("files")
+        if not isinstance(fs,dict) or not fs or any(not _path(p) or not isinstance(d,str) or not _SHA256.fullmatch(d) for p,d in fs.items()):
+            raise HistoryHold("invalid atomic file manifest")
+        for key in ("proof_sha","record_sha"):
+            if not isinstance(payload.get(key),str) or not _SHA256.fullmatch(payload[key]):raise HistoryHold("invalid atomic receipt")
+            event[key]=payload[key]
+        event.update(parent=payload["parent"],tree=payload["tree"],
+            files=[{"path":p,"sha256":d} for p,d in sorted(fs.items()) if any(p.startswith(prefix) for prefix in binding.path_prefixes)])
+    if kind=="atomic_native_result_v1":
+        for key in ("receipt","attempt"):
+            if not isinstance(payload.get(key),str) or not _SHA256.fullmatch(payload[key]):raise HistoryHold("invalid native result digest")
+            event[key]=payload[key]
+        tokens=payload.get("record",{}).get("tokens")
+        if not isinstance(tokens,dict) or any(type(tokens.get(k)) is not int or tokens[k]<0 for k in ("input","output")):
+            raise HistoryHold("invalid token settlement")
+        event["tokens"]={k:tokens[k] for k in ("input","output")}
     if kind=="publication_sealed":
         if not _id(payload.get("lease_id")) or not isinstance(payload.get("inventory_sha256"),str) or not _SHA256.fullmatch(payload["inventory_sha256"]):
             raise HistoryHold("invalid publication seal")
