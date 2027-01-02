@@ -63,7 +63,7 @@ def archive_ports(*,store,scope,worker_scope,owner,durable_root,temporary_root,
     return {"archive_worker":worker,"archive_run":AtomicFinalizer(source,coordinator,journal,queue)}
 
 def build_archive_campaign_host(*,archive_config,pod,seed_home,result_key,proof_key,issuer_key,
-                                companion,observe_quota,campaign_root,proof_root):
+                                companion,observe_quota,campaign_root,proof_root,recovery_policy=None,recovery_quiescent=None):
     """Compose the real Linux host, with both archive ports mandatory.
 
     Operator supplies already-authorized store, project and private storage.
@@ -72,6 +72,7 @@ def build_archive_campaign_host(*,archive_config,pod,seed_home,result_key,proof_
     """
     from nova_core.private_pilot.atomic_campaign_linux import LinuxAtomicCampaignHost
     from nova_core.private_pilot.atomic_host_ports import CancelRequests,RegisteredTerminalProof
+    from nova_core.private_pilot.registered_terminal_recovery import RegisteredTerminalRecovery
     root=_private(Path(archive_config["temporary_root"]),True)
     durable=_private(Path(archive_config["durable_root"]),True)
     pod=_private(Path(pod),True)
@@ -84,9 +85,12 @@ def build_archive_campaign_host(*,archive_config,pod,seed_home,result_key,proof_
     ports=archive_ports(**archive_config)
     cancel=CancelRequests(durable/"cancel")
     prove=RegisteredTerminalProof(campaign_root,proof_root)
+    if (recovery_policy is None)!=(recovery_quiescent is None):
+        raise h.HistoryHold("recovery requires policy and prior proof cleanup attestation")
+    recovery=None if recovery_policy is None else RegisteredTerminalRecovery(proof_root,recovery_policy,recovery_quiescent)
     host=LinuxAtomicCampaignHost(archive_config["store"],pod,seed_home,result_key,proof_key,issuer_key,
         archive_config["owner"],companion,observe_quota,prove,**ports,
-        cancel_requested=cancel,require_archive=True)
+        cancel_requested=cancel,require_archive=True,terminal_recovery=recovery)
     if archive_config.get("background",False):
         from tools.omnimem_archive_scheduler import ArchiveScheduler
         host.archive_scheduler=ArchiveScheduler(ports["archive_worker"],ports["archive_run"])

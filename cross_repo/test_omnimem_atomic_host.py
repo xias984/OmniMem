@@ -136,3 +136,20 @@ def test_scheduler_missing_job_is_recreated_only_in_resume_lane(monkeypatch):
         def status_or_missing(self,ident):return None
     q=Queue();scheduler.queues={"worker":q,"pre":q,"final":q}
     assert scheduler.tick(campaign,host)["campaign"]==state and calls==[host]
+
+def test_factory_wires_registered_recovery_only_when_provisioned(config):
+    from nova_core.private_pilot.registered_terminal_recovery import RegisteredTerminalRecovery
+    root=config["temporary_root"];pod=root/"pod";pod.mkdir(mode=0o700)
+    campaign=root/"campaign";campaign.mkdir(mode=0o700)
+    (config["durable_root"]/"cancel").mkdir(mode=0o700)
+    policy=lambda unit:None
+    kwargs=dict(archive_config=config,pod=pod,seed_home=pod/"seed",result_key=b"a"*32,
+        proof_key=b"b"*32,issuer_key=b"c"*32,companion="companion",observe_quota=lambda:None,
+        campaign_root=campaign,proof_root=Path.home())
+    standard,_=host.build_archive_campaign_host(**kwargs)
+    assert standard.terminal_recovery is None
+    with pytest.raises(h.HistoryHold):host.build_archive_campaign_host(**kwargs,recovery_policy=policy)
+    configured,_=host.build_archive_campaign_host(**kwargs,recovery_policy=policy,recovery_quiescent=lambda unit,node:True)
+    assert isinstance(configured.terminal_recovery,RegisteredTerminalRecovery)
+    assert configured.terminal_recovery.policy_for is policy
+    assert configured.archive_worker.scope==config["worker_scope"]
